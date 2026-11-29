@@ -105,20 +105,24 @@
     if (!r || !r.hostUid) { room = null; render(); return; }
     room = { ...r, state: L.normalizeState(r.state) };
     const sp = room.state.spin;
-    if (seenSpin === null) seenSpin = sp ? sp.id : 0;       // 途中から開いた端末は、最後の回転を再生しない
-    else if (sp && sp.id !== seenSpin) { seenSpin = sp.id; play(sp); }
+    if (seenSpin === null) {
+      seenSpin = sp ? sp.id : 0;
+      // 途中から開いた端末: 玉がまだ回っている最中なら、続きから見せる(結果を先に見せない)。もう止まっていれば再生しない
+      const el = sp && room.state.phase === 'done' && !QUICK ? L.spinElapsed(sp, backend.now()) : null;
+      if (el !== null) { shown = { ...room, state: L.beforeSpin(room.state) }; play(sp, el); }
+    } else if (sp && sp.id !== seenSpin) { seenSpin = sp.id; play(sp); }
     if (!playing) shown = room;
     if (role === 'listener') syncPending();
     render();
   }
 
   /** 新しい回転を再生する。止まるまで画面のチップや出目は古いまま、止まったら最新に切り替えて結果を出す。 */
-  async function play(sp) {
+  async function play(sp, offset = 0) {
     const token = ++playToken;
     playing = true;
     hideConfetti();
     if (role === 'listener' && listenerView.refs.wheel) { try { listenerView.refs.wheel.scrollIntoView({ block: 'center', behavior: QUICK ? 'auto' : 'smooth' }); } catch { /* 古いブラウザ */ } }
-    await wheel.spin(sp, { quick: QUICK });
+    await wheel.spin(sp, { quick: QUICK, offset });
     if (token !== playToken) return; // もっと新しい回転に替わった
     playing = false;
     shown = room;
@@ -361,7 +365,7 @@
 
   async function hostSpin() {
     if (playing || !room) return;
-    const next = L.spin(room.state, spinRandom());
+    const next = L.spin(room.state, spinRandom(), backend.serverTimestamp());
     if (next) await writeState(next);
   }
   async function hostNext() {
@@ -382,7 +386,7 @@
       const patch = p && typeof p.name === 'string' && p.name && !p.banned ? L.applyOp(st, uid, op) : null;
       upd[`actions/${uid}`] = null;
       if (!patch) continue;
-      if (op.code === L.OP.DISCARD) toast(`${p.hidden ? '？？？' : safeName(p.name)} さんが持ち点を捨てました`);
+      if (op.code === L.OP.DISCARD) toast(`${p.hidden ? '？？？' : safeName(p.name)} さんが ${fmt(op.amount)} チップを捨てました`);
       st = L.applyPatch(st, patch);
       for (const [k, v] of Object.entries(patch)) upd[`state/${k}`] = v;
     }
@@ -420,7 +424,7 @@
   const isPlayer = () => !!(room && (room.players || {})[backend.uid] && (room.players || {})[backend.uid].name);
 
   // まだ配信者に届いていない自分の操作。通信の決まりで一度に送れる合図は 1 つなので、順番に 1 つずつ送る。
-  //   queue: これから送る賭け(場所 → チップ。同じ場所はまとめる) / special: 取り消し・おかわり / inflight: 送って返事を待っているもの
+  //   queue: これから送る賭け(場所 → チップ。同じ場所はまとめる) / special: 取り消し・おかわり・持ち点を捨てる({ code, amount }) / inflight: 送って返事を待っているもの
   const pend = { queue: new Map(), special: null, inflight: null, round: 0, absent: false, timer: 0 };
   const pendingBets = () => {
     const out = {};
@@ -442,7 +446,7 @@
   /** 次の合図を送る(返事待ちが無いときだけ)。 */
   function pump() {
     if (pend.inflight || !room) return;
-    if (pend.special !== null) { const c = pend.special; pend.special = null; sendOp(c, 0); return; }
+    if (pend.special !== null) { const c = pend.special; pend.special = null; sendOp(c.code, c.amount); return; }
     if (room.state.phase !== 'bet') { pend.queue.clear(); return; }
     const first = pend.queue.entries().next();
     if (first.done) return;
@@ -474,28 +478,51 @@
   function clearBets() {
     if (!room || room.state.phase !== 'bet') return;
     pend.queue.clear();
-    if (L.stakeOf(room.state, backend.uid) > 0 || pend.inflight) pend.special = L.OP.CLEAR;
+    if (L.stakeOf(room.state, backend.uid) > 0 || pend.inflight) pend.special = { code: L.OP.CLEAR, amount: 0 };
     pump();
     render();
   }
   function rebuy() {
     if (!room || !L.isBroke(room.state, backend.uid)) return;
-    pend.special = L.OP.REBUY;
+    pend.special = { code: L.OP.REBUY, amount: 0 };
     pump();
     render();
   }
-  /** いま捨てられる持ち点(手元のチップ + 受付中にテーブルへ置いた分)。 */
-  const discardable = () => (room ? L.chipsOf(room.state, backend.uid) + (room.state.phase === 'bet' ? L.stakeOf(room.state, backend.uid) : 0) : 0);
-  /** 持ち点を全部捨てて 0 にする(そのあと「おかわり」で 1,000 からやり直せる)。 */
+  /** 手元のチップ(まだ送っていない賭けを引いた、いま捨てられる数)。 */
+  const handChips = () => (room ? Math.max(0, L.chipsOf(room.state, backend.uid) - pendingSum()) : 0);
+  /** 「持ち点を捨てる」を押したら、何点捨てるかを決める欄を開く(もう一度押すと閉じる)。 */
+  function toggleDiscard() {
+    if (!room || playing || !isPlayer() || handChips() < L.MIN_BET) return;
+    const box = $('discard-box');
+    box.hidden = !box.hidden;
+    if (!box.hidden) { $('discard-amount').value = ''; render(); try { $('discard-amount').focus(); } catch { /* 無くても困らない */ } }
+  }
+  /** 入力された「捨てる点数」。使えない値なら理由を出して null。 */
+  function readDiscardAmount() {
+    const raw = $('discard-amount').value.trim();
+    const max = handChips();
+    if (!/^\d+$/.test(raw)) { toast('捨てる点数を数字で入れてね'); return null; }
+    const a = Number(raw);
+    if (a < L.MIN_BET) { toast(`${L.MIN_BET} 点から捨てられます`); return null; }
+    if (a % L.MIN_BET !== 0) { toast(`${L.MIN_BET} 点単位で入れてね(例: ${fmt(Math.floor(a / L.MIN_BET) * L.MIN_BET)})`); return null; }
+    if (a > max) { toast(`手元のチップ(${fmt(max)})より多くは捨てられません`); return null; }
+    return a;
+  }
+  /** 自分で決めた数だけ、手元のチップを捨てる(全部捨てると「おかわり」で 1,000 からやり直せる)。 */
   function discardChips() {
     if (!room || playing || !isPlayer() || pend.special !== null) return;
-    const total = discardable();
-    if (total <= 0) return;
-    if (!confirm(`いまの持ち点 ${fmt(total)} チップを全部捨てて 0 にします。よろしいですか?\n(テーブルに置いた分も捨てます。元には戻せません)`)) return;
-    pend.queue.clear(); // まだ送っていない賭けはやめる
-    pend.special = L.OP.DISCARD;
+    const a = readDiscardAmount();
+    if (a === null) return;
+    if (!confirm(`${fmt(a)} チップを捨てます(手元のチップは ${fmt(handChips() - a)} になります)。よろしいですか?\n元には戻せません。`)) return;
+    pend.special = { code: L.OP.DISCARD, amount: a };
+    $('discard-box').hidden = true;
     pump();
     render();
+  }
+  function presetDiscard(kind) {
+    const max = handChips();
+    const v = kind === 'all' ? max : kind === 'half' ? Math.max(L.MIN_BET, Math.floor(max / 2 / L.MIN_BET) * L.MIN_BET) : Math.min(max, Number(kind));
+    $('discard-amount').value = String(v);
   }
 
   function renderJoin() {
@@ -612,7 +639,7 @@
       if (phase === 'spin') { big = 'ノーモアベット!'; sub = stake ? `${fmt(stake)} チップを賭けました。玉の行方は…` : '今回は賭けていません'; }
       else if (phase === 'done') {
         const res = L.results(st)[uid];
-        if (!res) { big = '今回は賭けていません'; sub = '次のゲームをお待ちください'; }
+        if (!res) { big = '今回は賭けていません'; sub = '次のゲームから賭けられます'; }
         else if (res.net > 0) { big = `🎉 当たり! ${signed(res.net)}`; sub = `${fmt(res.stake)} 賭けて ${fmt(res.payout)} もどりました`; mood = 'won'; }
         else if (res.net === 0) { big = 'ひきわけ ±0'; sub = `${fmt(res.stake)} 賭けて ${fmt(res.payout)} もどりました`; }
         else { big = `ざんねん… ${signed(res.net)}`; sub = res.payout ? `${fmt(res.stake)} 賭けて ${fmt(res.payout)} もどりました` : '次のゲームでとりかえそう'; mood = 'lost'; }
@@ -640,8 +667,15 @@
     $('clear-bets').disabled = stake === 0;
     $('rebuy').hidden = !broke;
     $('rejoin').hidden = player;
+    // 持ち点を捨てる: 回っている最中は出さない(増えたあとのチップが先に見えてしまうため)
+    const hand = handChips();
+    const canDiscard = player && !playing && hand >= L.MIN_BET;
     $('discard').hidden = !player;
-    $('discard').disabled = playing || pend.special !== null || discardable() <= 0;
+    $('discard').disabled = !canDiscard;
+    if (!canDiscard) $('discard-box').hidden = true;
+    $('discard-max').textContent = canDiscard ? fmt(hand) : '';
+    $('discard-ok').disabled = pend.special !== null;
+    for (const b of $('discard-presets').children) b.disabled = /^\d+$/.test(b.dataset.d) && Number(b.dataset.d) > hand;
   }
 
   // ---------- 初期化 ----------
@@ -727,7 +761,11 @@
   });
   $('clear-bets').addEventListener('click', clearBets);
   $('rebuy').addEventListener('click', rebuy);
-  $('discard').addEventListener('click', discardChips);
+  $('discard').addEventListener('click', toggleDiscard);
+  $('discard-ok').addEventListener('click', discardChips);
+  $('discard-cancel').addEventListener('click', () => { $('discard-box').hidden = true; });
+  $('discard-presets').addEventListener('click', (ev) => { const b = ev.target.closest('[data-d]'); if (b && !b.disabled) presetDiscard(b.dataset.d); });
+  $('discard-amount').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); discardChips(); } });
 
   // 音: ミュートの切り替えと、最初のタップ・キー操作・タブに戻ったときの解錠
   for (const id of ['mute', 'mute-l']) $(id).addEventListener('click', () => { sounds.setMuted(!sounds.muted); store.set(KEY_MUTED, sounds.muted); renderMute(); });

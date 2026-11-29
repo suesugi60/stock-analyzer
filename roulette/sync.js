@@ -149,6 +149,8 @@ const RouletteSync = (() => {
     const cred = await authMod.signInAnonymously(auth);
     const db = dbMod.getDatabase(app);
     const r = (p) => dbMod.ref(db, p);
+    let offset = 0; // サーバーの時計とのずれ(ミリ秒)。取れなければ端末の時計をそのまま使う
+    try { dbMod.onValue(r('.info/serverTimeOffset'), (snap) => { offset = Number(snap.val()) || 0; }); } catch { /* 無くても動く */ }
     return {
       uid: cred.user.uid,
       async get(path) { return (await dbMod.get(r(path))).val(); },
@@ -158,7 +160,7 @@ const RouletteSync = (() => {
       watch: (path, cb) => dbMod.onValue(r(path), (snap) => cb(snap.val())),
       onDisconnectRemove: (path) => dbMod.onDisconnect(r(path)).remove(),
       onDisconnectSet: (path, value) => dbMod.onDisconnect(r(path)).set(value),
-      now: () => Date.now(),
+      now: () => Date.now() + offset,
       serverTimestamp: () => dbMod.serverTimestamp(),
       onConnected: (cb) => dbMod.onValue(r('.info/connected'), (snap) => cb(!!snap.val())),
       close() {},

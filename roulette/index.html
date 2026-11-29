@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffb9d5">
 <title>みんなでルーレット</title>
-<link rel="stylesheet" href="style.css?v=a1c527e23e">
+<link rel="stylesheet" href="style.css?v=1cbe6e5a7d">
 </head>
 <body>
 <div class="bg-deco" aria-hidden="true"></div>
@@ -35,6 +35,7 @@
       <li>出てきた QR コード(またはURL)を配信に映して、リスナーに入ってもらう</li>
       <li>リスナーが自分のスマホで、数字や赤・黒にチップを賭ける</li>
       <li>「回す」を押すと玉が転がり、当たった人のチップが増える</li>
+      <li>あとから来た人も、ゲームの途中でいつでも参加できる</li>
     </ol>
     <p class="hint-text">チップは遊び用の点数です。お金や景品とは交換できません。</p>
   </div>
@@ -90,7 +91,7 @@
 
 <section id="screen-join" class="screen" hidden>
   <h1 class="title small">みんなでルーレット</h1>
-  <div class="notice panel">部屋 <b id="join-code"></b> に参加します。1,000 チップをもらって、数字や赤・黒に賭けよう!<br><small>チップは遊び用の点数です。お金や景品とは交換できません。</small></div>
+  <div class="notice panel">部屋 <b id="join-code"></b> に参加します。1,000 チップをもらって、数字や赤・黒に賭けよう!<br>ゲームの途中からでも、いつでも参加できます。<br><small>チップは遊び用の点数です。お金や景品とは交換できません。</small></div>
   <h2>名前とアイコン</h2>
   <div class="player-row">
     <span class="avatar lg" id="join-avatar"></span>
@@ -129,8 +130,25 @@
     <h3>チップの順位 <small data-ref="count"></small></h3>
     <div data-ref="ranking"></div>
     <p class="house" data-ref="house"></p>
-    <button id="discard" class="btn btn-ghost discard" type="button" hidden>持ち点を捨てる(0 にする)</button>
-    <p class="hint-text" id="discard-hint">持ち点を全部捨てると、「おかわり」で 1,000 チップからやり直せます。</p>
+    <button id="discard" class="btn btn-ghost discard" type="button" hidden>持ち点を捨てる</button>
+    <div id="discard-box" class="discard-box" hidden>
+      <label class="rlabel" for="discard-amount">何点捨てますか?(手元のチップ <b id="discard-max"></b>)</label>
+      <div class="discard-row">
+        <input id="discard-amount" type="number" inputmode="numeric" min="10" step="10" placeholder="例: 100" autocomplete="off">
+        <span>点</span>
+      </div>
+      <div class="discard-presets" id="discard-presets">
+        <button type="button" class="btn btn-ghost" data-d="100">100</button>
+        <button type="button" class="btn btn-ghost" data-d="500">500</button>
+        <button type="button" class="btn btn-ghost" data-d="half">半分</button>
+        <button type="button" class="btn btn-ghost" data-d="all">全部</button>
+      </div>
+      <div class="discard-actions">
+        <button id="discard-ok" class="btn discard" type="button">この点数を捨てる</button>
+        <button id="discard-cancel" class="btn btn-ghost" type="button">やめる</button>
+      </div>
+    </div>
+    <p class="hint-text" id="discard-hint">捨てる点数は 10 点単位で自分で決められます。全部捨てると、「おかわり」で 1,000 チップからやり直せます。テーブルに置いた分を捨てたいときは、先に「取り消す」で手元にもどしてね。</p>
   </section>
   <p class="hint-text">🔊 音が出ないときは、画面を一度タップして、スマホの消音スイッチ(マナーモード)をオフにしてね</p>
 </section>
@@ -166,9 +184,9 @@
 <div id="confetti" class="confetti" hidden></div>
 
 <script src="firebase-config.js"></script>
-<script src="logic.js?v=15bc3a62f5"></script>
-<script src="sync.js?v=2d92b57f46"></script>
-<script src="wheel.js?v=53bd594109"></script>
-<script src="app.js?v=ad3066f8ea"></script>
+<script src="logic.js?v=9868177593"></script>
+<script src="sync.js?v=0679e82cac"></script>
+<script src="wheel.js?v=2031c809f4"></script>
+<script src="app.js?v=41adf3f2f9"></script>
 </body>
 </html>
