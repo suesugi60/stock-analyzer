@@ -7,6 +7,7 @@
        [--children 0] [--babies 0] [--shop lounge|terrace]   店の既定は lounge
        [--dry-run]            フォームを埋めるだけで送信しない(初回確認用)
        [--stop-at-confirm]    確定画面まで進んで止まる(最終ボタンは押さない)
+       [--plan "抹茶あんみつセット"]  席のみではなく指定した名前のプランを選ぶ(表示中のプランから名前で一致)
        [--request "ご要望"] [--purpose デート] [--visits 初来店] [--marketing]
        [--sei 姓 --mei 名 --sei-kana せい --mei-kana めい --phone 090xxxxxxxx --email a@b.c]
        [--allergy なし] [--hilton 会員ではない] [--out 出力フォルダ]
@@ -23,7 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { parseDate, parseTime, chooseSeatOnlyPlan, resolveProfile, parseArgs, DEFAULT_SHOP } = require('./lib');
+const { parseDate, parseTime, chooseSeatOnlyPlan, choosePlanByName, resolveProfile, parseArgs, DEFAULT_SHOP } = require('./lib');
 
 const SHOPS = {
   lounge: { slug: 'gajoentokyo-kanadelounge', label: 'KANADE LOUNGE / 雅叙園東京' },
@@ -120,11 +121,23 @@ async function main() {
     // 5. 席のみプランを選ぶ
     const plans = await page.$$eval('.menu-item', ms => ms.map(m => {
       const dt = m.querySelector('.menu-item-data');
-      return { id: dt?.dataset.id, name: (dt?.dataset.name || '').trim(), visible: getComputedStyle(m).display !== 'none' && !m.classList.contains('hide') };
+      const txt = s => (m.querySelector(s)?.textContent || '').replace(/\s+/g, ' ').trim();
+      return { id: dt?.dataset.id, name: (dt?.dataset.name || '').trim(), visible: getComputedStyle(m).display !== 'none' && !m.classList.contains('hide'), remaining: txt('.qty-remaining-text'), hours: txt('.time-steps-text'), price: txt('.menu-item-price') };
     }));
-    const choice = chooseSeatOnlyPlan(plans);
-    log(`5/8 表示中のプラン: ${plans.filter(p => p.visible).map(p => p.name).join(' / ')}`);
-    if (!choice) throw new Fail(2, `${date} ${time} では「お席のみ」プランを選べません`, { plans: plans.filter(p => p.visible).map(p => p.name) });
+    const visibleNames = plans.filter(p => p.visible).map(p => p.name + (p.price ? ` (${p.price})` : ''));
+    log(`5/8 表示中のプラン: ${visibleNames.join(' / ')}`);
+    let choice;
+    if (args.plan) {
+      const p = choosePlanByName(plans, String(args.plan));
+      if (!p) throw new Fail(2, `「${args.plan}」に一致するプランが ${date} ${time} にありません(表示中: ${visibleNames.join(' / ')})`, { plans: visibleNames });
+      choice = { plan: p, coverCharge: /窓側/.test(p.name) };
+    } else {
+      choice = chooseSeatOnlyPlan(plans);
+      if (!choice) {
+        const seat = plans.filter(p => /お席のみ/.test(p.name) && p.remaining).map(p => `${p.name}: ${p.remaining}`).join(' / ');
+        throw new Fail(2, `${date} ${time} では「お席のみ」プランを選べません${seat ? '(' + seat + ')' : ''}。表示中: ${visibleNames.join(' / ')}`, { plans: visibleNames, seatOnly: seat });
+      }
+    }
     summary.plan = choice.plan.name;
     summary.coverCharge = choice.coverCharge;
     log(`   選択: ${choice.plan.name}${choice.coverCharge ? ' ※窓側確約プランはカバーチャージがかかります' : ''}`);

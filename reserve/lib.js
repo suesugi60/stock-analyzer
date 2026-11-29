@@ -67,6 +67,16 @@ function chooseSeatOnlyPlan(plans) {
   return null;
 }
 
+// --plan 指定時: 表示中のプランから名前で選ぶ(完全一致 → 部分一致が1件のときだけ)。見つからなければ null。
+function choosePlanByName(plans, name) {
+  const q = String(name).trim();
+  const vis = plans.filter(p => p.visible);
+  const exact = vis.find(p => p.name.trim() === q);
+  if (exact) return exact;
+  const partial = vis.filter(p => p.name.includes(q));
+  return partial.length === 1 ? partial[0] : null;
+}
+
 // CLI引数 > 環境変数 > 既定値。必須が欠けていれば全部まとめて例外。
 function resolveProfile(args, env) {
   const p = {};
@@ -98,4 +108,4 @@ function parseArgs(argv) {
 
 const DEFAULT_SHOP = 'lounge'; // 指定が無ければ KANADE LOUNGE
 
-module.exports = { parseDate, parseTime, chooseSeatOnlyPlan, resolveProfile, parseArgs, REQUIRED_PROFILE, DEFAULT_SHOP };
+module.exports = { parseDate, parseTime, chooseSeatOnlyPlan, choosePlanByName, resolveProfile, parseArgs, REQUIRED_PROFILE, DEFAULT_SHOP };

@@ -20,6 +20,7 @@ node reserve/tablecheck_reserve.js --date 11/20 --time 19:00 --adults 2
 | `--shop lounge\|terrace` | 店。既定は lounge(KANADE LOUNGE)。席のみは 10:30〜20:00 開始。TERRACE の席のみは 11:30〜15:00 開始のみ |
 | `--dry-run` | フォームを埋めるだけで送信しない。`01_form_filled.png` で確認できる |
 | `--stop-at-confirm` | 確定画面まで進んで止まる(最終ボタンは押さない) |
+| `--plan "抹茶あんみつセット"` | 席のみの代わりに、表示中のプランを名前で選ぶ(完全一致か、部分一致が1件のとき) |
 | `--request "…"` | ご要望欄 |
 | `--purpose` / `--visits` | 用途(誕生日, デート など) / ご利用回数(初来店 など) |
 | `--marketing` | お店からのお知らせメールを受け取る(既定は受け取らない) |
@@ -46,7 +47,7 @@ CLI 引数か環境変数で渡す(引数が優先)。GitHub には保存しな�
 |---|---|---|
 | 0 | `submitted` | 予約確定。`03_result.png`、`reservationNumber`(予約ID)、`manageUrl`(変更・キャンセル用ページ) を確認 |
 | 0 | `dry-run` / `confirm-page` | 各モードで正常に止まった |
-| 2 | `unavailable` | その日時に空きがない、または席のみプランを選べない。選べる時間が `slots` に入る |
+| 2 | `unavailable` | その日時に空きがない、または席のみプランを選べない。選べる時間が `slots`、選べるプランが `plans`、席のみの残数が `seatOnly` に入る |
 | 3 | `needs-manual-confirm` | 確定画面の最終ボタンを特定できず止まった。`02_confirm_page.png` を確認 |
 | 1 | `error` | 入力エラーなど。`error.png` / `run.log` を確認 |
 

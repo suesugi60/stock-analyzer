@@ -1,7 +1,21 @@
 // node --test reserve/lib.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseDate, parseTime, chooseSeatOnlyPlan, resolveProfile, parseArgs, DEFAULT_SHOP } = require('./lib');
+const { parseDate, parseTime, chooseSeatOnlyPlan, choosePlanByName, resolveProfile, parseArgs, DEFAULT_SHOP } = require('./lib');
+
+test('choosePlanByName: exact, then unique partial, among visible plans only', () => {
+  const plans = [
+    { name: 'お席のみのご予約', visible: false },
+    { name: '抹茶あんみつセット', visible: true },
+    { name: '～ 12/6  和栗のモンブランと和紅茶、木頭柚子のパフェ', visible: true },
+    { name: '【ウェルカムシャンパーニュ】季節のパフェ', visible: true },
+  ];
+  assert.equal(choosePlanByName(plans, '抹茶あんみつセット'), plans[1]);
+  assert.equal(choosePlanByName(plans, 'あんみつ'), plans[1]);
+  assert.equal(choosePlanByName(plans, 'モンブラン'), plans[2]);
+  assert.equal(choosePlanByName(plans, 'パフェ'), null); // 2件に当たるので選ばない
+  assert.equal(choosePlanByName(plans, 'お席のみ'), null); // 非表示は選ばない
+});
 
 const TODAY = '2026-11-03';
 

@@ -17,7 +17,9 @@
 3. 実行例: `node reserve/tablecheck_reserve.js --date 11/20 --time 19:00 --adults 2`
    - 初めての条件や不安があれば先に `--dry-run` を実行し `01_form_filled.png` を確認する。
    - 同じ依頼で二重に送信しない。実行前に直前の RESULT を確認する。
-   - 終了コード 2 は満席・選択不可。`slots` の候補時刻を伝えて別の時刻を聞く。
+   - 終了コード 2 は満席・選択不可。`slots` の候補時刻、`plans` の選べるプラン(価格付き)を伝えて
+     別の時刻・日・プランを聞く。席のみが「残り数量 0」の日は有料プランしか取れない。
+     ユーザーがプラン名を指定したら `--plan "抹茶あんみつセット"` で予約する。
    - 終了コード 3 は確定画面で止まった状態。`02_confirm_page.png` を見て原因を伝える。
 4. 結果を日本語で報告し、`03_result.png`(dry-run なら `01_form_filled.png`)を SendUserFile で見せる。
    予約番号(`reservationNumber`)があれば伝える。`coverCharge: true` なら窓側確約プランで
