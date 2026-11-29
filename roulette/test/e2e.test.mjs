@@ -250,6 +250,66 @@ test('チップが足りない: 持っている以上は置けない。尽きた
   await context.close();
 });
 
+test('持ち点を捨てる: 手元のチップもテーブルに置いた分も 0 になり、「おかわり」で 1,000 からやり直せる', async () => {
+  const { context, host, code, errors } = await createRoom({ n: 17 });
+  const a = await joinAs(context, code, 'みゆ');
+  const b = await joinAs(context, code, 'さくら');
+  await pick(a.page, 100); await tap(a.page, S.RED);
+  await pick(b.page, 50); await tap(b.page, S.RED);
+  await waitTotal(host, S.RED, 150);
+  assert.equal(await a.page.locator('#discard').isDisabled(), false);
+  await a.page.click('#discard'); // 確認は「はい」
+  await waitChips(a.page, '0');
+  await waitTotal(host, S.RED, 50); // みゆ の分だけ片づく
+  assert.equal(await a.page.locator('#my-table .chip.mine').count(), 0);
+  assert.equal(await chips(b.page), '950', 'ほかの人には影響しない');
+  await host.waitForFunction(() => document.querySelector('#toast').textContent.includes('みゆ さんが持ち点を捨てました'), null, T);
+  assert.deepEqual(await rankRows(host), ['さくら=1,000', 'みゆ=0']);
+  // 捨てたあとは、もう捨てるものが無い。おかわりで 1,000 からやり直せる
+  assert.equal(await a.page.locator('#discard').isDisabled(), true);
+  await waitStatus(a.page, 'チップがなくなりました');
+  await a.page.locator('#rebuy').waitFor({ state: 'visible', ...T });
+  await a.page.click('#rebuy');
+  await waitChips(a.page, '1,000');
+  await host.waitForFunction(() => document.querySelector('#screen-host [data-ref="ranking"]').textContent.includes('おかわり×1'), null, T);
+  // 結果が出ているあいだも捨てられる(増えたチップを捨てる)
+  await pick(a.page, 100); await tap(a.page, 17);
+  await waitTotal(host, 17, 100);
+  await spin(host);
+  await waitChips(a.page, '4,500');
+  await a.page.click('#discard');
+  await waitChips(a.page, '0');
+  await a.page.locator('#rebuy').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#screen-host [data-ref="house"]').innerText(), '配信者(ディーラー)の収支 −3,450', '捨てたチップは配信者の収支に入らない');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(a.errors, []);
+  assert.deepEqual(b.errors, []);
+  await context.close();
+});
+
+test('持ち点を捨てる: 確認で「やめる」を選ぶと何も起きない。見ているだけの人にはボタンが出ない', async () => {
+  const { context, host, code } = await createRoom();
+  const page = await context.newPage();
+  await page.setViewportSize(PHONE);
+  page.on('dialog', (d) => d.dismiss()); // 確認は「やめる」
+  await page.goto(`${url}/index.html?mock=1&quick=1&room=${code}`);
+  await visible(page, 'screen-join');
+  await page.click('#join-watch');
+  await visible(page, 'screen-listener');
+  assert.equal(await page.locator('#discard').isHidden(), true);
+  await page.click('#rejoin');
+  await page.fill('#join-name', 'みゆ');
+  await page.click('#join-enter');
+  await page.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await pick(page, 100); await tap(page, S.BLACK);
+  await waitTotal(host, S.BLACK, 100);
+  await page.click('#discard');
+  await page.waitForTimeout(300);
+  assert.equal(await chips(page), '900');
+  await waitTotal(host, S.BLACK, 100);
+  await context.close();
+});
+
 test('演出: ふつうの速さで玉が転がり、止まるまで結果もチップも見せない。玉は出た数字のマスに収まる', async () => {
   const context = await newContext();
   const { page: host, errors } = await open(context, 'index.html?mock=1&n=32');

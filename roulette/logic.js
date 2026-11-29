@@ -71,8 +71,8 @@ const RouletteLogic = (() => {
 
   // ---------- リスナーから配信者への合図(数 1 つに詰める) ----------
   // いまの通信の決まりでは、リスナーが配信者へ送れるのは「数 1 つ」だけ。そこで「何回戦・何をする・いくら」を 1 つの数に詰める。
-  //   数 = (回戦 × 100 + 種類) × 10,000,000 + チップ数   種類: 0〜48 賭ける場所 / 90 賭けを全部取り消す / 91 おかわり
-  const OP = { CLEAR: 90, REBUY: 91 };
+  //   数 = (回戦 × 100 + 種類) × 10,000,000 + チップ数   種類: 0〜48 賭ける場所 / 90 賭けを全部取り消す / 91 おかわり / 92 持ち点を捨てる
+  const OP = { CLEAR: 90, REBUY: 91, DISCARD: 92 };
   const ROUND_MOD = 100000;
   const AMOUNT_MOD = 10000000;
   const MAX_AMOUNT = AMOUNT_MOD - 1;
@@ -83,7 +83,7 @@ const RouletteLogic = (() => {
     const rest = Math.floor(at / AMOUNT_MOD);
     const code = rest % 100;
     const round = Math.floor(rest / 100);
-    if (round >= ROUND_MOD || !(validSpot(code) || code === OP.CLEAR || code === OP.REBUY)) return null;
+    if (round >= ROUND_MOD || !(validSpot(code) || code === OP.CLEAR || code === OP.REBUY || code === OP.DISCARD)) return null;
     return { round, code, amount };
   }
 
@@ -166,6 +166,15 @@ const RouletteLogic = (() => {
     if (op.code === OP.REBUY) {
       if (!isBroke(st, uid)) return null;
       return { [`chips/${uid}`]: START_CHIPS, [`rebuys/${uid}`]: (st.rebuys[uid] || 0) + 1 };
+    }
+    if (op.code === OP.DISCARD) {
+      // 持ち点を全部捨てて 0 にする。受付中にテーブルへ置いた分も一緒に捨てる(結果が出たあとの賭けは、もう精算済みなので触らない)
+      if (st.phase === 'closed') return null;
+      const onTable = st.phase === 'bet' ? stakeOf(st, uid) : 0;
+      if (chips + onTable <= 0) return null;
+      const patch = { [`chips/${uid}`]: 0 };
+      if (onTable) patch[`bets/${uid}`] = null;
+      return patch;
     }
     if (st.phase !== 'bet') return null;
     const mine = betsOf(st, uid);

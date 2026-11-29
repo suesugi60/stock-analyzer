@@ -382,6 +382,7 @@
       const patch = p && typeof p.name === 'string' && p.name && !p.banned ? L.applyOp(st, uid, op) : null;
       upd[`actions/${uid}`] = null;
       if (!patch) continue;
+      if (op.code === L.OP.DISCARD) toast(`${p.hidden ? '？？？' : safeName(p.name)} さんが持ち点を捨てました`);
       st = L.applyPatch(st, patch);
       for (const [k, v] of Object.entries(patch)) upd[`state/${k}`] = v;
     }
@@ -480,6 +481,19 @@
   function rebuy() {
     if (!room || !L.isBroke(room.state, backend.uid)) return;
     pend.special = L.OP.REBUY;
+    pump();
+    render();
+  }
+  /** いま捨てられる持ち点(手元のチップ + 受付中にテーブルへ置いた分)。 */
+  const discardable = () => (room ? L.chipsOf(room.state, backend.uid) + (room.state.phase === 'bet' ? L.stakeOf(room.state, backend.uid) : 0) : 0);
+  /** 持ち点を全部捨てて 0 にする(そのあと「おかわり」で 1,000 からやり直せる)。 */
+  function discardChips() {
+    if (!room || playing || !isPlayer() || pend.special !== null) return;
+    const total = discardable();
+    if (total <= 0) return;
+    if (!confirm(`いまの持ち点 ${fmt(total)} チップを全部捨てて 0 にします。よろしいですか?\n(テーブルに置いた分も捨てます。元には戻せません)`)) return;
+    pend.queue.clear(); // まだ送っていない賭けはやめる
+    pend.special = L.OP.DISCARD;
     pump();
     render();
   }
@@ -626,6 +640,8 @@
     $('clear-bets').disabled = stake === 0;
     $('rebuy').hidden = !broke;
     $('rejoin').hidden = player;
+    $('discard').hidden = !player;
+    $('discard').disabled = playing || pend.special !== null || discardable() <= 0;
   }
 
   // ---------- 初期化 ----------
@@ -711,6 +727,7 @@
   });
   $('clear-bets').addEventListener('click', clearBets);
   $('rebuy').addEventListener('click', rebuy);
+  $('discard').addEventListener('click', discardChips);
 
   // 音: ミュートの切り替えと、最初のタップ・キー操作・タブに戻ったときの解錠
   for (const id of ['mute', 'mute-l']) $(id).addEventListener('click', () => { sounds.setMuted(!sounds.muted); store.set(KEY_MUTED, sounds.muted); renderMute(); });

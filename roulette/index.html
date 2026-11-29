@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffb9d5">
 <title>みんなでルーレット</title>
-<link rel="stylesheet" href="style.css?v=32e4087f31">
+<link rel="stylesheet" href="style.css?v=a1c527e23e">
 </head>
 <body>
 <div class="bg-deco" aria-hidden="true"></div>
@@ -129,6 +129,8 @@
     <h3>チップの順位 <small data-ref="count"></small></h3>
     <div data-ref="ranking"></div>
     <p class="house" data-ref="house"></p>
+    <button id="discard" class="btn btn-ghost discard" type="button" hidden>持ち点を捨てる(0 にする)</button>
+    <p class="hint-text" id="discard-hint">持ち点を全部捨てると、「おかわり」で 1,000 チップからやり直せます。</p>
   </section>
   <p class="hint-text">🔊 音が出ないときは、画面を一度タップして、スマホの消音スイッチ(マナーモード)をオフにしてね</p>
 </section>
@@ -164,9 +166,9 @@
 <div id="confetti" class="confetti" hidden></div>
 
 <script src="firebase-config.js"></script>
-<script src="logic.js?v=c4ac1bcc98"></script>
+<script src="logic.js?v=15bc3a62f5"></script>
 <script src="sync.js?v=2d92b57f46"></script>
 <script src="wheel.js?v=53bd594109"></script>
-<script src="app.js?v=0403b9e320"></script>
+<script src="app.js?v=ad3066f8ea"></script>
 </body>
 </html>
