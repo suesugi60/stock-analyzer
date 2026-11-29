@@ -91,7 +91,7 @@ test('describe / spotLabel: 画面に出す言葉', () => {
 });
 
 test('合図の詰め方: 回戦・種類・チップ数を 1 つの数にして、元に戻せる', () => {
-  for (const [round, code, amount] of [[1, 0, 10], [7, 36, 500], [123, S.RED, 9999990], [99999, L.OP.CLEAR, 0], [100003, L.OP.REBUY, 0], [42, 48, 10]]) {
+  for (const [round, code, amount] of [[1, 0, 10], [7, 36, 500], [123, S.RED, 9999990], [99999, L.OP.CLEAR, 0], [100003, L.OP.REBUY, 0], [5, L.OP.DISCARD, 0], [42, 48, 10]]) {
     const at = L.encodeOp(round, code, amount);
     assert.ok(Number.isSafeInteger(at), `安全に送れる整数: ${at}`);
     assert.deepEqual(L.decodeOp(at), { round: round % 100000, code, amount });
@@ -228,6 +228,41 @@ test('おかわり: チップが尽きたときだけ 1000 に戻せて、回数
   assert.equal(st.rebuys.a, 1);
   assert.equal(rebuy(st), null, 'チップがあるときはできない');
   assert.equal(rebuy(L.createState()), null);
+});
+
+test('持ち点を捨てる: 手元のチップが 0 になり、受付中にテーブルへ置いた分も一緒に捨てる', () => {
+  const discard = (s, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD)));
+  let st = bet(bet(L.createState(), 'a', S.RED, 300), 'b', S.RED, 100);
+  st = L.applyPatch(st, discard(st));
+  assert.equal(L.chipsOf(st, 'a'), 0);
+  assert.deepEqual(L.betsOf(st, 'a'), {}, '置いた分も捨てる');
+  assert.equal(L.chipsOf(st, 'b'), 900, 'ほかの人には影響しない');
+  assert.deepEqual(L.betsOf(st, 'b'), { [S.RED]: 100 });
+  assert.equal(st.house, 0, '捨てたチップは配信者の収支には入らない');
+  // 捨てたあとは「尽きた」あつかいになり、おかわりで 1,000 からやり直せる
+  assert.equal(L.isBroke(st, 'a'), true);
+  st = L.applyPatch(st, L.applyOp(st, 'a', L.decodeOp(L.encodeOp(st.round, L.OP.REBUY))));
+  assert.equal(L.chipsOf(st, 'a'), 1000);
+  assert.equal(st.rebuys.a, 1);
+});
+
+test('持ち点を捨てる: 結果が出ているあいだも捨てられる(賭けの表示は残す)。捨てるものが無ければ何もしない', () => {
+  const discard = (s, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD)));
+  let st = L.spin(bet(L.createState(), 'a', 17, 100), rngFor(17)); // 17 に 100 → 4,500 に増える
+  assert.equal(L.chipsOf(st, 'a'), 4500);
+  const patch = discard(st);
+  assert.deepEqual(patch, { 'chips/a': 0 }, '精算済みの賭けには触らない');
+  st = L.applyPatch(st, patch);
+  assert.equal(L.chipsOf(st, 'a'), 0);
+  assert.equal(L.results(st).a.net, 3500, '出た結果の表示はそのまま');
+  assert.equal(discard(st), null, 'もう 0 なので捨てるものが無い');
+  // 前の回戦の合図・閉じた部屋では通らない
+  const next = L.nextRound(L.spin(bet(L.createState(), 'a', S.RED, 100), rngFor(2)));
+  assert.equal(L.applyOp(next, 'a', L.decodeOp(L.encodeOp(1, L.OP.DISCARD))), null);
+  assert.equal(discard(L.close(L.createState())), null);
+  // 全部テーブルに置いていて手元が 0 でも、受付中なら置いた分を捨てられる
+  const allIn = bet(L.createState(), 'a', S.RED, 1000);
+  assert.deepEqual(discard(allIn), { 'chips/a': 0, 'bets/a': null });
 });
 
 test('盤と玉: 止まったとき、玉は必ず出た数字のマスにいる', () => {
