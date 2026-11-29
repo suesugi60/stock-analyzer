@@ -91,7 +91,7 @@ test('describe / spotLabel: 画面に出す言葉', () => {
 });
 
 test('合図の詰め方: 回戦・種類・チップ数を 1 つの数にして、元に戻せる', () => {
-  for (const [round, code, amount] of [[1, 0, 10], [7, 36, 500], [123, S.RED, 9999990], [99999, L.OP.CLEAR, 0], [100003, L.OP.REBUY, 0], [5, L.OP.DISCARD, 0], [42, 48, 10]]) {
+  for (const [round, code, amount] of [[1, 0, 10], [7, 36, 500], [123, S.RED, 9999990], [99999, L.OP.CLEAR, 0], [100003, L.OP.REBUY, 0], [5, L.OP.DISCARD, 300], [42, 48, 10]]) {
     const at = L.encodeOp(round, code, amount);
     assert.ok(Number.isSafeInteger(at), `安全に送れる整数: ${at}`);
     assert.deepEqual(L.decodeOp(at), { round: round % 100000, code, amount });
@@ -230,39 +230,87 @@ test('おかわり: チップが尽きたときだけ 1000 に戻せて、回数
   assert.equal(rebuy(L.createState()), null);
 });
 
-test('持ち点を捨てる: 手元のチップが 0 になり、受付中にテーブルへ置いた分も一緒に捨てる', () => {
-  const discard = (s, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD)));
+test('持ち点を捨てる: 自分で決めた数だけ手元のチップが減る。テーブルに置いた分・ほかの人・配信者の収支は変わらない', () => {
+  const discard = (s, amount, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD, amount)));
   let st = bet(bet(L.createState(), 'a', S.RED, 300), 'b', S.RED, 100);
-  st = L.applyPatch(st, discard(st));
-  assert.equal(L.chipsOf(st, 'a'), 0);
-  assert.deepEqual(L.betsOf(st, 'a'), {}, '置いた分も捨てる');
-  assert.equal(L.chipsOf(st, 'b'), 900, 'ほかの人には影響しない');
-  assert.deepEqual(L.betsOf(st, 'b'), { [S.RED]: 100 });
+  assert.deepEqual(discard(st, 200), { 'chips/a': 500 });
+  st = L.applyPatch(st, discard(st, 200));
+  assert.equal(L.chipsOf(st, 'a'), 500);
+  assert.deepEqual(L.betsOf(st, 'a'), { [S.RED]: 300 }, 'テーブルに置いた分はそのまま');
+  assert.equal(L.chipsOf(st, 'b'), 900);
   assert.equal(st.house, 0, '捨てたチップは配信者の収支には入らない');
-  // 捨てたあとは「尽きた」あつかいになり、おかわりで 1,000 からやり直せる
+  // 手元の全部(500)を捨てる → 置いた分があるあいだは「尽きた」にならない
+  st = L.applyPatch(st, discard(st, 500));
+  assert.equal(L.chipsOf(st, 'a'), 0);
+  assert.equal(L.isBroke(st, 'a'), false);
+  // 置いた分もはずれたら尽きて、おかわりで 1,000 からやり直せる
+  st = L.spin(st, rngFor(2)); // 2 は黒
   assert.equal(L.isBroke(st, 'a'), true);
   st = L.applyPatch(st, L.applyOp(st, 'a', L.decodeOp(L.encodeOp(st.round, L.OP.REBUY))));
   assert.equal(L.chipsOf(st, 'a'), 1000);
   assert.equal(st.rebuys.a, 1);
 });
 
-test('持ち点を捨てる: 結果が出ているあいだも捨てられる(賭けの表示は残す)。捨てるものが無ければ何もしない', () => {
-  const discard = (s, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD)));
-  let st = L.spin(bet(L.createState(), 'a', 17, 100), rngFor(17)); // 17 に 100 → 4,500 に増える
-  assert.equal(L.chipsOf(st, 'a'), 4500);
-  const patch = discard(st);
-  assert.deepEqual(patch, { 'chips/a': 0 }, '精算済みの賭けには触らない');
-  st = L.applyPatch(st, patch);
-  assert.equal(L.chipsOf(st, 'a'), 0);
-  assert.equal(L.results(st).a.net, 3500, '出た結果の表示はそのまま');
-  assert.equal(discard(st), null, 'もう 0 なので捨てるものが無い');
-  // 前の回戦の合図・閉じた部屋では通らない
-  const next = L.nextRound(L.spin(bet(L.createState(), 'a', S.RED, 100), rngFor(2)));
-  assert.equal(L.applyOp(next, 'a', L.decodeOp(L.encodeOp(1, L.OP.DISCARD))), null);
-  assert.equal(discard(L.close(L.createState())), null);
-  // 全部テーブルに置いていて手元が 0 でも、受付中なら置いた分を捨てられる
-  const allIn = bet(L.createState(), 'a', S.RED, 1000);
-  assert.deepEqual(discard(allIn), { 'chips/a': 0, 'bets/a': null });
+test('持ち点を捨てる: 持っている以上・10 未満・10 の倍数でない・ちがう回戦・閉じた部屋では受け付けない。結果が出ているあいだは捨てられる', () => {
+  const discard = (s, amount, uid = 'a') => L.applyOp(s, uid, L.decodeOp(L.encodeOp(s.round, L.OP.DISCARD, amount)));
+  const st = L.createState();
+  assert.equal(discard(st, 1010), null, '持っている以上');
+  assert.equal(discard(st, 0), null);
+  assert.equal(discard(st, 5), null);
+  assert.equal(discard(st, 15), null, '10 の倍数だけ');
+  assert.deepEqual(discard(st, 1000), { 'chips/a': 0 }, '全部は捨てられる');
+  assert.equal(L.applyOp(st, 'a', L.decodeOp(L.encodeOp(2, L.OP.DISCARD, 100))), null, 'ちがう回戦');
+  assert.equal(discard(L.close(st), 100), null);
+  // 結果が出ているあいだ: 増えたチップから捨てられる。出た結果の表示はそのまま
+  let done = L.spin(bet(st, 'a', 17, 100), rngFor(17)); // 17 に 100 → 4,500
+  assert.equal(L.chipsOf(done, 'a'), 4500);
+  done = L.applyPatch(done, discard(done, 4000));
+  assert.equal(L.chipsOf(done, 'a'), 500);
+  assert.equal(L.results(done).a.net, 3500);
+  assert.equal(discard(done, 510), null);
+});
+
+test('途中参加: 回し始めた時刻から、いま玉が回っている最中かどうかが分かる', () => {
+  const sp = { id: 1, n: 5, ms: 9000, w0: 0, wd: -700, r0: 10, bt: 10, at: 1000000 };
+  assert.equal(L.spinElapsed(sp, 1000000), 0);
+  assert.equal(L.spinElapsed(sp, 1003000), 3000, '3 秒たったところから続きが見られる');
+  assert.equal(L.spinElapsed(sp, 1008700), null, '止まる直前は、もう止まったあつかい');
+  assert.equal(L.spinElapsed(sp, 1020000), null, '止まったあと');
+  assert.equal(L.spinElapsed(sp, 999000), 0, '時計が少し遅れている端末は、最初から見る');
+  assert.equal(L.spinElapsed(sp, 900000), null, '時計が大きくずれているときは再生しない');
+  assert.equal(L.spinElapsed({ ...sp, at: undefined }, 1003000), null, '時刻が無い(古い部屋)ときは再生しない');
+  assert.equal(L.spinElapsed(null, 1003000), null);
+});
+
+test('途中参加: 回した時刻は state に残り、おかしな値は捨てる', () => {
+  const st = L.spin(bet(L.createState(), 'a', S.RED, 100), rngFor(3), 1763500000000);
+  assert.equal(st.spin.at, 1763500000000);
+  assert.deepEqual(L.normalizeState(JSON.parse(JSON.stringify(L.serializeState(st)))), st);
+  const raw = JSON.parse(JSON.stringify(L.serializeState(st)));
+  for (const bad of ['x', -1, null, { '.sv': 'timestamp' }]) {
+    const n = L.normalizeState({ ...raw, spin: { ...raw.spin, at: bad } });
+    assert.equal(n.spin.n, 3, '回転そのものは使える');
+    assert.equal('at' in n.spin, false);
+  }
+  assert.equal('at' in L.spin(L.createState(), rngFor(1)).spin, false, '時刻を渡さなければ付けない');
+});
+
+test('途中参加: 結果が出た state から、回す直前の見た目(精算前のチップ・出目)を作れる', () => {
+  let st = L.createState();
+  st = bet(st, 'a', 17, 10);
+  st = bet(st, 'a', S.RED, 100);
+  st = bet(st, 'b', S.BLACK, 200);
+  st = L.nextRound(L.spin(st, rngFor(4)));          // 1 回戦は済ませておく(出目の記録を 1 つ作る)
+  st = bet(bet(st, 'a', 17, 50), 'b', S.BLACK, 100);
+  const done = L.spin(st, rngFor(17));
+  const before = L.beforeSpin(done);
+  assert.equal(before.phase, 'bet');
+  assert.deepEqual(before.chips, { a: L.chipsOf(st, 'a'), b: L.chipsOf(st, 'b') }, 'チップは精算前');
+  assert.deepEqual(before.history, st.history, '出目の記録に、いま回っている分は出ない');
+  assert.equal(before.house, st.house);
+  assert.deepEqual(before.bets, st.bets);
+  assert.equal(L.beforeSpin(st), st, '受付中の state はそのまま');
+  assert.equal(done.phase, 'done', '元の state は書き換えない');
 });
 
 test('盤と玉: 止まったとき、玉は必ず出た数字のマスにいる', () => {
