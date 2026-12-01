@@ -106,7 +106,7 @@ test('createState: ロビー、持ち点100、seq 0', () => {
 test('startMatch → 親の番', () => {
   const s = L.startMatch(L.createState(), 'kid1');
   assert.equal(s.phase, 'parent');
-  assert.deepEqual(s.match, { childUid: 'kid1', round: 1, parent: { throws: [], hand: null, done: false }, child: { throws: [], hand: null, done: false } });
+  assert.deepEqual(s.match, { uids: ['kid1'], turn: 0, round: 1, parent: { throws: [], hand: null, done: false }, kids: { kid1: { throws: [], hand: null, done: false } } });
   assert.equal(L.canThrow(s, 'parent'), true);
   assert.equal(L.canThrow(s, 'child'), false);
 });
@@ -175,13 +175,13 @@ test('子が役を作ると判定。引き分けなら round+1 で親の番に�
   s = L.applyThrow(s, 'parent', roll([2, 2, 5]), SETTINGS).state;
   let r = L.applyThrow(s, 'child', roll([1, 3, 6]), SETTINGS);
   assert.equal(r.state.phase, 'child');
-  assert.equal(r.state.match.child.throws.length, 1);
+  assert.equal(r.state.match.kids.kid1.throws.length, 1);
   r = L.applyThrow(r.state, 'child', roll([4, 4, 5]), SETTINGS); // 5の目 = 親と同じ → 引き分け
   assert.equal(r.result, null);
   assert.equal(r.state.phase, 'parent');
   assert.equal(r.state.match.round, 2);
   assert.deepEqual(r.state.match.parent, { throws: [], hand: null, done: false });
-  assert.deepEqual(r.state.match.child, { throws: [], hand: null, done: false });
+  assert.deepEqual(r.state.match.kids.kid1, { throws: [], hand: null, done: false });
   assert.equal(r.state.lastThrow.throw.hand.label, '5の目');
 });
 
@@ -315,4 +315,124 @@ test('resetScores: 親の点数を持ち点に戻し、勝敗・飲みを 0 に�
   assert.equal(r.phase, 'lobby'); assert.equal(r.match, null); assert.equal(r.result, null);
   assert.equal(r.log.length, 1, '記録は残す');
   assert.equal(L.resetScores(L.createState(), 50).host.points, 50);
+});
+
+// ---------- 複数人対戦(親1人 対 子2〜4人) ----------
+test('卓の人数: tableSize は 1〜4 の整数だけ採用、それ以外(設定の無い前からの部屋も)は 4', () => {
+  assert.equal(L.MAX_TABLE, 4);
+  for (const v of [1, 2, 3, 4]) assert.equal(L.tableSize({ table: v }), v);
+  for (const v of [undefined, 0, 5, 1.5, '2', null]) assert.equal(L.tableSize({ table: v }), L.DEFAULT_TABLE, String(v));
+  assert.equal(L.tableSize(null), 4);
+});
+
+test('複数人: startMatch に並びを渡すと全員が卓に着く(重複は1人に、5人目からは入れない)', () => {
+  const s = L.startMatch(L.createState(), ['a', 'b', 'a', 'c']);
+  assert.deepEqual(s.match.uids, ['a', 'b', 'c']);
+  assert.deepEqual(Object.keys(s.match.kids), ['a', 'b', 'c']);
+  assert.equal(s.match.turn, 0);
+  assert.equal(s.phase, 'parent');
+  assert.equal(L.currentChild(s), null, '親の番の間は、子の番の人はいない');
+  assert.deepEqual(L.startMatch(L.createState(), ['a', 'b', 'c', 'd', 'e']).match.uids, ['a', 'b', 'c', 'd']);
+  assert.throws(() => L.startMatch(L.createState(), []), /相手/);
+});
+
+test('複数人: 親が役を決めたら子が順番に振り、1人ずつ親と勝負が決まる。引き分けは点が動かず次の人へ', () => {
+  let s = L.startMatch(L.createState(), ['a', 'b', 'c']);
+  let r = L.applyThrow(s, 'parent', roll([2, 2, 5]), SETTINGS, 1); // 親 5の目
+  assert.equal(r.state.phase, 'child'); assert.deepEqual(r.settled, []); assert.equal(r.result, null);
+  s = r.state;
+  assert.equal(L.currentChild(s), 'a');
+  assert.equal(L.canThrow(s, 'child', 'a'), true);
+  assert.equal(L.canThrow(s, 'child', 'b'), false, '番でない人は振れない');
+  assert.equal(L.verdictFor(s.match, 'a'), null, 'まだ決まっていない');
+  // a: 1投目は役なし → まだ a の番
+  r = L.applyThrow(s, 'child', roll([1, 3, 6]), SETTINGS, 2);
+  assert.equal(L.currentChild(r.state), 'a'); assert.deepEqual(r.settled, []);
+  assert.equal(r.state.lastThrow.uid, 'a');
+  // a: 6ゾロ → a の勝ち ×3。対戦は続く
+  r = L.applyThrow(r.state, 'child', roll([6, 6, 6]), SETTINGS, 3, { names: { a: 'あ', b: 'い', c: 'う' } });
+  assert.equal(r.result, null); assert.equal(r.state.phase, 'child');
+  assert.equal(r.settled.length, 1);
+  assert.deepEqual([r.settled[0].childUid, r.settled[0].winner, r.settled[0].mult], ['a', 'child', 3]);
+  assert.deepEqual(r.settled[0].deltas.child, { points: 30, drinks: 0, wins: 1, losses: 0 });
+  assert.deepEqual(r.state.host, { points: 70, wins: 0, losses: 1, drinks: 3 });
+  assert.equal(L.currentChild(r.state), 'b');
+  assert.deepEqual(L.verdictFor(r.state.match, 'a'), { winner: 'child', mult: 3 });
+  assert.equal(L.verdictFor(r.state.match, 'b'), null);
+  assert.equal(r.state.log[0].name, 'あ');
+  // b: ヒフミ → 親の勝ち ×2
+  r = L.applyThrow(r.state, 'child', roll([1, 2, 3]), SETTINGS, 4, { names: { a: 'あ', b: 'い', c: 'う' } });
+  assert.deepEqual([r.settled[0].childUid, r.settled[0].winner, r.settled[0].mult], ['b', 'parent', 2]);
+  assert.equal(r.state.lastThrow.uid, 'b');
+  assert.equal(L.currentChild(r.state), 'c');
+  // c: 5の目(親と同じ)→ 引き分け。振り直さずに対戦終了
+  r = L.applyThrow(r.state, 'child', roll([4, 4, 5]), SETTINGS, 5, { names: { a: 'あ', b: 'い', c: 'う' } });
+  assert.equal(r.state.phase, 'result');
+  assert.equal(r.state.match.round, 1, '複数人のときは振り直さない');
+  assert.deepEqual([r.settled[0].childUid, r.settled[0].winner, r.settled[0].mult], ['c', 'draw', 0]);
+  assert.deepEqual(r.settled[0].deltas.child, { points: 0, drinks: 0, wins: 0, losses: 0 });
+  assert.equal(r.result.multi, true);
+  assert.deepEqual(r.result.rows.map((x) => [x.childUid, x.winner, x.mult]), [['a', 'child', 3], ['b', 'parent', 2], ['c', 'draw', 0]]);
+  assert.deepEqual(r.result.deltas.parent, { points: -10, drinks: 3, wins: 1, losses: 1 });
+  assert.deepEqual(r.state.host, { points: 90, wins: 1, losses: 1, drinks: 3 });
+  assert.deepEqual(r.state.result, r.result);
+  assert.equal(r.result.parentHand.label, '5の目');
+  assert.deepEqual(L.resultRows(r.result), r.result.rows);
+  // 記録は1人につき1件(新しい順)
+  assert.deepEqual(r.state.log.map((e) => [e.n, e.uid, e.name, e.w, e.m, e.pt]), [[3, 'c', 'う', 'draw', 0, 0], [2, 'b', 'い', 'parent', 2, 20], [1, 'a', 'あ', 'child', 3, -30]]);
+  assert.equal(L.canThrow(r.state, 'child'), false);
+  assert.equal(L.startMatch(r.state, ['a', 'b', 'c']).phase, 'parent', '同じメンバーでもう一回できる');
+});
+
+test('複数人: 親がヒフミ・ションベンなら、子は全員振らずに勝ち', () => {
+  const s = L.startMatch(L.createState(), ['a', 'b', 'c']);
+  const r = L.applyThrow(s, 'parent', roll([1, 2, 3]), SETTINGS, 1);
+  assert.equal(r.state.phase, 'result');
+  assert.equal(r.settled.length, 3);
+  assert.deepEqual(r.result.rows.map((x) => [x.childUid, x.winner, x.mult, x.childHand]), [['a', 'child', 2, null], ['b', 'child', 2, null], ['c', 'child', 2, null]]);
+  assert.deepEqual(r.result.deltas.parent, { points: -60, drinks: 6, wins: 0, losses: 3 });
+  assert.deepEqual(r.state.host, { points: 40, wins: 0, losses: 3, drinks: 6 });
+  assert.deepEqual(r.state.log.map((e) => [e.n, e.uid, e.c]), [[3, 'c', null], [2, 'b', null], [1, 'a', null]]);
+  const r2 = L.applyThrow(s, 'parent', roll([3, 2, 5], true), SETTINGS, 1);
+  assert.deepEqual(r2.result.rows.map((x) => [x.winner, x.mult]), [['child', 1], ['child', 1], ['child', 1]]);
+});
+
+test('1対1は今までどおり: 結果は1件の形、引き分けはもう一度。resultRows は1件の並びにする', () => {
+  let s = L.startMatch(L.createState(), ['a']);
+  s = L.applyThrow(s, 'parent', roll([2, 2, 5]), SETTINGS).state;
+  const draw = L.applyThrow(s, 'child', roll([4, 4, 5]), SETTINGS);
+  assert.equal(draw.state.phase, 'parent'); assert.equal(draw.state.match.round, 2); assert.deepEqual(draw.settled, []);
+  const r = L.applyThrow(s, 'child', roll([6, 6, 6]), SETTINGS);
+  assert.equal(r.result.multi, undefined);
+  assert.deepEqual([r.result.winner, r.result.mult, r.result.childUid], ['child', 3, 'a']);
+  assert.deepEqual(r.settled, [r.result]);
+  assert.deepEqual(L.resultRows(r.result), [r.result]);
+  assert.deepEqual(L.resultRows(null), []);
+});
+
+test('normalizeState: 前の版の形(childUid / child)を読め、同期で欠けた複数人の状態でも進行できる', () => {
+  const hand = { type: 'me', value: 5, mult: 1, label: '5の目', lose: false, rank: 105 };
+  const old = { seq: 2, phase: 'child', match: { childUid: 'u', round: 1, parent: { throws: [{ dice: [2, 2, 5], seed: 1, shonben: false, hand, at: 1 }], hand, done: true }, child: { done: false } } };
+  const n = L.normalizeState(old);
+  assert.deepEqual(n.match.uids, ['u']);
+  assert.deepEqual(n.match.kids.u, { throws: [], hand: null, done: false });
+  assert.equal(n.match.childUid, undefined);
+  assert.equal(L.currentChild(old), 'u');
+  assert.equal(L.applyThrow(old, 'child', roll([6, 6, 6]), SETTINGS).result.winner, 'child');
+  // 複数人: Firebase は空配列と null を保存せず、配列は番号つきの形で返ることがある
+  let s = L.startMatch(L.createState(), ['a', 'b']);
+  s = L.applyThrow(s, 'parent', roll([2, 2, 5]), SETTINGS).state;
+  s = L.applyThrow(s, 'child', roll([6, 6, 6]), SETTINGS).state;
+  const stripped = JSON.parse(JSON.stringify(s), (k, v) => (v === null || (Array.isArray(v) && v.length === 0) ? undefined : v));
+  stripped.match.uids = { 0: 'a', 1: 'b' };
+  assert.equal(stripped.match.kids.b.throws, undefined);
+  assert.deepEqual(L.normalizeState(stripped), s);
+  assert.equal(L.currentChild(stripped), 'b');
+  const r = L.applyThrow(stripped, 'child', roll([1, 1, 3]), SETTINGS);
+  assert.equal(r.state.phase, 'result');
+  assert.deepEqual(r.result.rows.map((x) => x.winner), ['child', 'parent']);
+  // 結果の並びが番号つきの形で返っても読める
+  const res = JSON.parse(JSON.stringify(r.state));
+  res.result.rows = { 0: res.result.rows[0], 1: res.result.rows[1] };
+  assert.equal(L.resultRows(L.normalizeState(res).result).length, 2);
 });

@@ -392,3 +392,72 @@ h2::before { content: '▶ '; color: var(--red); }
 .log-row .lres { font-weight: 900; }
 .log-row .lres small { color: var(--muted); font-weight: 700; margin-left: 3px; }
 .log-row .lpt.plus { color: var(--c-all); } .log-row .lpt.minus { color: var(--red); }
+
+/* ---- 複数人対戦(親1人 対 子2〜4人) ---- */
+/* 対戦の場: 左に親、真ん中に状況、右に子を1人1行で並べる。狭い画面とスマホでは子の行を下に回す */
+.arena.multi { grid-template-columns: minmax(110px, .8fr) auto minmax(250px, 1.7fr); align-items: start; }
+.arena.multi .fighter.host, .arena.multi .center { align-self: center; }
+.arena .kids { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.arena .kid { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; text-align: left; background: #fff; border: 3px solid var(--navy); border-radius: 12px; padding: 5px 8px; transition: opacity .3s; }
+.arena .kid .avatar { width: 44px; height: 44px; }
+.arena .kid .kmain { min-width: 0; }
+.arena .kid .kname { font-weight: 900; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arena .kid .khand { font-weight: 900; font-size: .85rem; color: var(--red); min-height: 1.2em; }
+.arena .kid .throws { justify-content: flex-start; margin-top: 2px; }
+.arena .kid .kout { text-align: right; white-space: nowrap; font-size: .8rem; color: var(--muted); }
+.arena .kid .kout b { display: block; font-size: 1rem; color: var(--navy); }
+.arena .kid .kout small { display: block; font-size: .72rem; font-weight: 700; }
+.arena .kid.turn { background: var(--yellow); box-shadow: 0 0 0 3px var(--yellow), 0 0 0 6px var(--navy); }
+.arena .kid.win { background: #e3f8ec; } .arena .kid.win .kout b { color: var(--c-all); }
+.arena .kid.lose { background: #f3f3f8; } .arena .kid.lose .kout b { color: var(--red); }
+.arena .kid.lose .avatar { filter: grayscale(.6); opacity: .7; }
+.arena .kid.me { border-color: var(--c-self); }
+.arena.multi.compact { grid-template-columns: 1fr 1.3fr; min-height: 0; }
+.arena.multi.compact .kids { grid-column: 1 / -1; }
+.arena.multi.compact .kid .avatar { width: 36px; height: 36px; }
+@media (max-width: 700px) { .arena.multi { grid-template-columns: 1fr 1.3fr; } .arena.multi .kids { grid-column: 1 / -1; } }
+/* 順番待ち: 次の対決に入る人と、一度に対決する人数の切り替え */
+.queue-row.next .rno { color: var(--red); }
+.table-pick { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; font-size: .78rem; color: var(--muted); }
+.table-pick span { flex-basis: 100%; }
+.table-pick .tbtn { flex: 1; padding: 5px 4px; font-size: .85rem; border-width: 2px; border-radius: 10px; box-shadow: 0 2px 0 var(--navy); }
+.table-pick .tbtn[aria-pressed="true"] { background: var(--yellow); transform: translateY(2px); box-shadow: none; }
+/* 登場シーン: 右側に子を小さいカードで並べる */
+.stage .intro.multi { grid-template-columns: auto auto 1fr; }
+.stage .intro.multi .vs-burst { width: 90px; height: 90px; }
+.stage .intro.multi .vs { font-size: 3rem; }
+.stage .intro .fighter-group { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: center; }
+.stage .intro .fighter-card.mini { min-width: 0; padding: 5px 4px; gap: 1px; border-radius: 12px; box-shadow: 3px 3px 0 var(--navy); animation: slide-right .5s cubic-bezier(.2,1.2,.4,1) both; }
+.stage .intro .fighter-card.mini .avatar { width: 46px; height: 46px; border-width: 3px; }
+.stage .intro .fighter-card.mini b { font-size: .8rem; max-width: 96px; }
+.stage .intro .fighter-card.mini small { font-size: .62rem; }
+.stage .intro .fighter-group.n3 .fighter-card.mini:last-child { grid-column: 1 / -1; justify-self: center; min-width: 104px; }
+/* 結果シーン(まとめ): 左に親、右に子を1人1行 */
+.stage .result-scene.multi { grid-template-columns: auto 1fr; grid-template-rows: auto 1fr auto auto; gap: 2px 10px; }
+.stage .result-scene.multi .headline { font-size: 2rem; }
+.stage .result-scene.multi .fighter-card { min-width: 118px; display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--cream); border: 3px solid var(--navy); border-radius: 16px; padding: 8px 6px; box-shadow: 4px 4px 0 var(--navy); }
+.stage .result-scene.multi .fighter-card .avatar { width: 56px; height: 56px; }
+.stage .result-scene.multi .fighter-card b { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage .result-scene.multi .fighter-card small { font-size: .7rem; color: var(--muted); font-weight: 700; }
+.stage .kid-results { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stage .kid-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; background: var(--cream); border: 3px solid var(--navy); border-radius: 12px; padding: 3px 8px; box-shadow: 3px 3px 0 var(--navy); opacity: 0; transform: translateX(40px); }
+.stage .kid-result.show { opacity: 1; transform: none; transition: opacity .25s, transform .25s cubic-bezier(.2,1.4,.5,1); }
+.stage .kid-result .avatar { width: 30px; height: 30px; border-width: 2px; box-shadow: 0 0 0 1.5px var(--navy); }
+.stage .kid-result .kr-name { font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage .kid-result .kr-dice { white-space: nowrap; }
+.stage .kid-result .kr-dice .mdice { width: 18px; height: 18px; margin-right: 1px; }
+.stage .kid-result .kr-hand { font-style: normal; font-weight: 900; font-size: .8rem; color: var(--red); white-space: nowrap; }
+.stage .kid-result .kr-out { text-align: right; white-space: nowrap; min-width: 58px; line-height: 1.1; }
+.stage .kid-result .kr-out b { display: block; font-size: .95rem; }
+.stage .kid-result .kr-out small { display: block; font-size: .62rem; color: var(--muted); font-weight: 700; }
+.stage .kid-result.win { background: #e3f8ec; box-shadow: 0 0 0 3px var(--yellow), 3px 3px 0 3px var(--navy); } .stage .kid-result.win .kr-out b { color: var(--c-all); }
+.stage .kid-result.lose .kr-out b { color: var(--red); }
+.stage .kid-result.lose.show { opacity: .8; }
+.hint-text.table-hint { margin: 12px 0 0 2px; }
+/* 登場・結果シーンの間は、上の「振る人」の吹き出しと手を隠す(中身が空のまま見えてしまうため) */
+.stage.intro-on .thrower { visibility: hidden; }
+/* 結果シーン(親 対 子1人): 登場シーンと同じカードの見た目にして、器の上でも読めるようにする */
+.stage .result-scene:not(.multi) .fighter-card { display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--cream); border: 3px solid var(--navy); border-radius: 16px; padding: 8px 6px; box-shadow: 4px 4px 0 var(--navy); }
+.stage .result-scene:not(.multi) .fighter-card b { font-size: 1.05rem; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage .result-scene:not(.multi) .fighter-card small { font-size: .7rem; color: var(--muted); font-weight: 700; }
+.stage .result-scene:not(.multi) .fighter-card.win { box-shadow: 0 0 0 5px var(--yellow), 6px 6px 0 5px var(--navy); }

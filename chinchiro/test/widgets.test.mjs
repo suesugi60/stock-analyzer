@@ -116,3 +116,62 @@ test('versusText: 「2勝1敗」。まだ対戦が無ければ空文字', () => 
   assert.equal(W.versusText(null), '');
   assert.equal(W.versusText({ losses: 3 }), '3勝0敗');
 });
+
+// ---------- 複数人対戦 ----------
+const HAND = (type, value, label, mult, lose) => ({ type, value, label, mult, lose });
+const D = (points, drinks, wins, losses) => ({ points, drinks, wins, losses });
+
+test('kidOutcome: 子から見た「勝ち +30点」「負け -20点 ・ 1口 × 2 飲む」「引き分け」', () => {
+  const win = { winner: 'child', mult: 3, deltas: { parent: D(-30, 3, 0, 1), child: D(30, 0, 1, 0) } };
+  const lose = { winner: 'parent', mult: 2, deltas: { parent: D(20, 0, 1, 0), child: D(-20, 2, 0, 1) } };
+  const draw = { winner: 'draw', mult: 0, deltas: { parent: D(0, 0, 0, 0), child: D(0, 0, 0, 0) } };
+  assert.deepEqual(W.kidOutcome(win, { mode: 'points', unit: 10 }), { cls: 'win', label: '勝ち', detail: '+30点' });
+  assert.deepEqual(W.kidOutcome(lose, { mode: 'both', unit: 10, drinkUnit: 'sip' }), { cls: 'lose', label: '負け', detail: '-20点 ・ 1口 × 2 飲む' });
+  assert.deepEqual(W.kidOutcome(lose, { mode: 'drink', drinkUnit: 'half' }), { cls: 'lose', label: '負け', detail: '半分 × 2 飲む' });
+  assert.deepEqual(W.kidOutcome(win, { mode: 'drink', drinkUnit: 'half' }), { cls: 'win', label: '勝ち', detail: '' });
+  assert.deepEqual(W.kidOutcome(draw, { mode: 'points', unit: 10 }), { cls: 'draw', label: '引き分け', detail: '±0点' });
+  assert.equal(W.kidOutcome(null, null).cls, 'draw', '壊れた値でも落ちない');
+});
+
+test('multiSummary: 配信者から見て何勝何敗か、合計で何点動いたか', () => {
+  const ph = HAND('me', 5, '5の目', 1, false);
+  const rows = [
+    { childUid: 'a', winner: 'child', mult: 3, deltas: { parent: D(-30, 3, 0, 1), child: D(30, 0, 1, 0) } },
+    { childUid: 'b', winner: 'parent', mult: 2, deltas: { parent: D(20, 0, 1, 0), child: D(-20, 2, 0, 1) } },
+    { childUid: 'c', winner: 'draw', mult: 0, deltas: { parent: D(0, 0, 0, 0), child: D(0, 0, 0, 0) } },
+  ];
+  let r = W.multiSummary({ multi: true, parentHand: ph, rows, deltas: { parent: D(-10, 3, 1, 1) } }, 'おやま', { mode: 'both', unit: 10, drinkUnit: 'sip' });
+  assert.equal(r.headline, 'おやま 1勝1敗1分け');
+  assert.equal(r.why, '親の役: 5の目(×1)');
+  assert.equal(r.pay, 'おやま 合計 -10点 ・ おやま が 1口 × 3 飲む');
+  assert.equal(r.kind, 'draw');
+  // 全勝
+  r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[1], rows[1]], deltas: { parent: D(40, 0, 2, 0) } }, 'おやま', { mode: 'points', unit: 10 });
+  assert.equal(r.headline, 'おやま の全勝!'); assert.equal(r.pay, 'おやま 合計 +40点'); assert.equal(r.kind, 'parent');
+  // 親がヒフミ: 全員が振らずに勝ち
+  const hifumi = HAND('hifumi', 0, 'ヒフミ', 1, true);
+  const lost = { winner: 'child', mult: 2, deltas: { parent: D(-20, 2, 0, 1), child: D(20, 0, 1, 0) } };
+  r = W.multiSummary({ multi: true, parentHand: hifumi, rows: [lost, lost], deltas: { parent: D(-40, 4, 0, 2) } }, 'おやま', { mode: 'points', unit: 10 });
+  assert.equal(r.headline, '挑戦者 全員の勝ち!');
+  assert.ok(r.why.includes('ヒフミ') && r.why.includes('2倍') && r.why.includes('振らずに勝ち'), r.why);
+  assert.equal(r.kind, 'child');
+  // 全員引き分け・合計 0
+  r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[2], rows[2]], deltas: { parent: D(0, 0, 0, 0) } }, 'おやま', { mode: 'points', unit: 10 });
+  assert.equal(r.headline, '全員 引き分け!'); assert.equal(r.pay, 'おやま 合計 ±0点');
+  // 飲みだけ: 親が飲まないなら支払いの行は空
+  r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[1], rows[1]], deltas: { parent: D(0, 0, 2, 0) } }, 'おやま', { mode: 'drink', drinkUnit: 'sip' });
+  assert.equal(r.pay, '');
+});
+
+test('複数人の文言: 引き分けは「もう一度」ではなく、記録にも「引き分け」。ルール表に複数人の進め方と卓の人数', () => {
+  const ph = HAND('me', 5, '5の目', 1, false);
+  const r = W.resultSummary({ winner: 'draw', mult: 0, parentHand: ph, childHand: ph }, { host: 'おやま', child: 'うさ' }, { mode: 'points', unit: 10 }, { again: false });
+  assert.equal(r.headline, 'うさ は引き分け'); assert.equal(r.why, '5の目 同士'); assert.equal(r.pay, '点は動かない');
+  const side = { dice: [2, 2, 5], hand: { type: 'me', value: 5, label: '5の目' } };
+  const h = W.logHtml([{ n: 1, uid: 'u1', name: 'うさ', round: 1, p: side, c: side, w: 'draw', m: 0, pt: 0, dr: 0 }], { settings: { mode: 'points' } });
+  assert.ok(h.includes('→ 引き分け') && !h.includes('×') && h.includes('0点'), h);
+  const rules = W.rulesHtml({ mode: 'points', unit: 10, table: 3 });
+  assert.ok(rules.includes('一度に 3人まで対決') && rules.includes('子が順番に振って') && rules.includes('点は動かない'), rules);
+  assert.ok(W.rulesHtml({ mode: 'points', unit: 10, table: 1 }).includes('1人ずつ対決'));
+  assert.ok(W.rulesHtml({ mode: 'points', unit: 10 }).includes('一度に 4人まで対決'), '設定の無い部屋は 4人まで');
+});

@@ -93,9 +93,11 @@ test('不正な出目でも落ちない: dice=9,0,x → 演出を飛ばして「
 
 // ---------- 親機 ----------
 const CODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
-async function createRoom(page, { name = '配信者', mode = 'points', unit = '10', drink = 'sip', start = null } = {}) {
+// table: 一度に対決する人数。ここでは 1(1対1)を既定にして、今までの流れのテストをそのまま使う。複数人のテストは table を渡す
+async function createRoom(page, { name = '配信者', mode = 'points', unit = '10', drink = 'sip', start = null, table = '1' } = {}) {
   await page.locator('#screen-host-entry').waitFor({ state: 'visible', ...T });
   await page.locator('#host-name').fill(name);
+  await page.click(`[data-table="${table}"]`);
   await page.click(`[data-mode="${mode}"]`);
   if (start) await page.click(`[data-start="${start}"]`);
   await page.click(`[data-unit="${unit}"]`);
@@ -114,7 +116,7 @@ test('親機: 名前とモードを選んで部屋を作ると、4文字のコ�
   assert.match(await page.locator('#host-record').innerText(), /100/);
   const room = await readRoom(page, code);
   assert.equal(room.state.phase, 'lobby');
-  assert.deepEqual(room.settings, { mode: 'both', unit: 20, drinkUnit: 'half', hostName: '配信者', hostChar: 'momotaro', startPoints: 100 });
+  assert.deepEqual(room.settings, { mode: 'both', unit: 20, drinkUnit: 'half', hostName: '配信者', hostChar: 'momotaro', startPoints: 100, table: 1 });
   assert.ok(room.hostUid);
   assert.deepEqual(errors, []);
   await context.close();
@@ -335,8 +337,9 @@ test('連打しても1投だけ', async () => {
   await kid.waitForTimeout(900);
   const room = await readRoom(host, code);
   assert.equal(room.state.phase, 'result');
-  assert.equal(room.state.match.child.throws.length, 1);
-  assert.deepEqual(room.state.match.child.throws[0].dice, [1, 1, 6]);
+  const kidSide = Object.values(room.state.match.kids)[0];
+  assert.equal(kidSide.throws.length, 1);
+  assert.deepEqual(kidSide.throws[0].dice, [1, 1, 6]);
   await context.close();
 });
 
@@ -386,7 +389,7 @@ test('次の挑戦者で列の次の人と対戦', async () => {
   await host.locator('#start-match').waitFor({ state: 'visible', ...T });
   await host.click('#start-match');
   await host.locator('.fighter.child .fname').filter({ hasText: 'たろ' }).waitFor({ state: 'visible', ...T });
-  assert.equal((await readRoom(host, code)).state.match.childUid, await kids[1].page.evaluate(() => sessionStorage.getItem('chinchiro.uid')));
+  assert.equal((await readRoom(host, code)).state.match.uids[0], await kids[1].page.evaluate(() => sessionStorage.getItem('chinchiro.uid')));
   await kids[1].page.locator('#my-status').filter({ hasText: '親が振っています' }).waitFor({ state: 'visible', ...T });
   await kids[0].page.locator('#requeue').waitFor({ state: 'visible', ...T });
   await context.close();
@@ -408,7 +411,7 @@ test('代わりに振る: 子が反応しないと親機にボタンが出て、
   await host.locator('#next-match').waitFor({ state: 'visible', ...T });
   const room = await readRoom(host, code);
   assert.equal(room.state.phase, 'result');
-  assert.deepEqual(room.state.match.child.throws[0].dice, [1, 1, 6]);
+  assert.deepEqual(Object.values(room.state.match.kids)[0].throws[0].dice, [1, 1, 6]);
   assert.equal(room.state.result.winner, 'parent');
   await context.close();
 });
@@ -539,7 +542,7 @@ test('対決スタートの二度押しでも、先頭の人との対戦が上�
   await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
   await host.waitForTimeout(500);
   const room = await readRoom(host, code);
-  assert.equal(room.state.match.childUid, first);
+  assert.deepEqual(room.state.match.uids, [first]);
   assert.equal(Object.keys(room.queue).length, 1, '2人目は列に残る');
   await context.close();
 });
@@ -1731,5 +1734,269 @@ test('戦歴: 誰と何勝何敗かが、対戦中の場と相手ごとの一覧
   assert.deepEqual(names.map((n) => n.trim()), ['うさ', 'まつ']);
   assert.ok((await row('うさ').innerText()).includes('1勝1敗'));
   assert.deepEqual(errors, []);
+  await context.close();
+});
+
+// ---------- 複数人対戦(親1人 対 子2〜4人が同じ卓で同時に勝負) ----------
+const uidOf = (page) => page.evaluate(() => sessionStorage.getItem('chinchiro.uid'));
+
+test('複数人: 2人と同時に対決。親が振ったあと子が順番に振り、1人ずつ勝負が決まって点数が動く', async () => {
+  const { host, context, errors, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { name: 'おやま', table: '2' });
+  const [a, b] = kids.map((k) => k.page);
+  const [ua, ub] = [await uidOf(a), await uidOf(b)];
+  await a.locator('#my-status').filter({ hasText: '次の対決に入ります' }).waitFor({ state: 'visible', ...T });
+  assert.ok((await host.locator('#start-match').innerText()).includes('2人'), '何人と始まるかがボタンに出る');
+  await fixDice(host, diceSeq([5, 5, 2], [4, 4, 4], [1, 2, 3])); // 親 2の目 → うさ 4ゾロ(勝ち ×3) → たろ ヒフミ(負け ×2)
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.deepEqual(room.state.match.uids, [ua, ub], '並んだ順に卓に着く');
+  assert.equal(room.queue, undefined, '卓に着いた人は列から外れる');
+  assert.equal(await host.locator('#screen-host .arena.multi .kid').count(), 2);
+  await b.locator('#my-status').filter({ hasText: '親が振っています' }).waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  // うさの番: うさだけに「振る」が出る
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await b.locator('#my-status').filter({ hasText: 'うさ さんの番' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await b.locator('#listener-roll').isVisible(), false, '番でない人には「振る」が出ない');
+  assert.equal(await host.locator('#screen-host .arena .kid.turn .kname').innerText(), 'うさ');
+  await a.click('#listener-roll');
+  // うさの勝負が決まる(対戦は続く)。点数はその場で動く
+  await b.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.equal(room.state.phase, 'child');
+  assert.equal(room.state.lastThrow.uid, ua);
+  assert.equal(room.players[ua].points, 130);
+  assert.equal(room.state.host.points, 70);
+  await a.locator('#my-status').filter({ hasText: 'あなたの勝ち' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await a.locator('#listener-roll').isVisible(), false, '振り終わった人には「振る」が出ない');
+  await host.locator('#screen-host .arena .kid.win').waitFor({ state: 'visible', ...T });
+  assert.ok((await host.locator('#screen-host .arena .kid.win').innerText()).includes('+30点'));
+  await b.click('#listener-roll');
+  // 全員終わって結果
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.equal(room.state.phase, 'result');
+  assert.equal(room.state.result.multi, true);
+  assert.deepEqual(room.state.result.rows.map((r) => [r.childUid, r.winner, r.mult]), [[ua, 'child', 3], [ub, 'parent', 2]]);
+  assert.deepEqual([room.players[ua].points, room.players[ua].wins, room.players[ub].points, room.players[ub].losses], [130, 1, 80, 1]);
+  assert.deepEqual(room.state.host, { points: 90, wins: 1, losses: 1, drinks: 0 });
+  assert.equal(room.state.log.length, 2, '記録は1人につき1件');
+  const center = await host.locator('#screen-host .arena .center').innerText();
+  assert.ok(center.includes('おやま 1勝1敗') && center.includes('2の目') && center.includes('合計 -10点'), center);
+  assert.equal(await host.locator('#screen-host .arena .kid.lose').count(), 1);
+  await b.locator('#my-status').filter({ hasText: 'あなたの負け' }).waitFor({ state: 'visible', ...T });
+  await a.locator('#my-status').filter({ hasText: 'あなたの勝ち' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#screen-host [data-ref="log"] .log-row').count(), 2);
+  assert.equal(await host.locator('#versus .rank-row2.now').count(), 2, '戦歴は対戦中の2人とも色が付く');
+  // 同じメンバーでもう一回
+  assert.equal(await host.locator('#rematch').innerText(), '同じメンバーでもう一回');
+  await host.click('#rematch');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  assert.deepEqual((await readRoom(host, code)).state.match.uids, [ua, ub]);
+  assert.deepEqual(errors.concat(kids[0].errors, kids[1].errors), []);
+  await context.close();
+});
+
+test('複数人: 親がヒフミなら、3人とも振らずに勝ち', async () => {
+  const { host, context, errors, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni'], ['はな', 'kaguya']], { table: '3' });
+  await fixDice(host, diceSeq([1, 2, 3]));
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  const room = await readRoom(host, code);
+  assert.equal(room.state.phase, 'result');
+  assert.deepEqual(room.state.result.rows.map((r) => [r.winner, r.mult]), [['child', 2], ['child', 2], ['child', 2]]);
+  assert.deepEqual(Object.values(room.players).map((p) => p.points), [120, 120, 120]);
+  assert.equal(room.state.host.points, 40);
+  assert.equal(await host.locator('#screen-host .arena .kid.win').count(), 3);
+  const center = await host.locator('#screen-host .arena .center').innerText();
+  assert.ok(center.includes('全員の勝ち') && center.includes('ヒフミ') && center.includes('合計 -60点'), center);
+  for (const k of kids) await k.page.locator('#my-status').filter({ hasText: 'あなたの勝ち' }).waitFor({ state: 'visible', ...T });
+  assert.deepEqual(errors.concat(...kids.map((k) => k.errors)), []);
+  await context.close();
+});
+
+test('複数人: 同じ役は引き分けで点が動かず、振り直さない。飲みは負けた人だけ', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { table: '4', mode: 'both' });
+  const [a, b] = kids.map((k) => k.page);
+  await fixDice(host, diceSeq([4, 4, 6], [6, 2, 2], [3, 3, 1])); // 親 6の目 → うさ 6の目(引き分け) → たろ 1の目(負け)
+  assert.ok((await host.locator('#start-match').innerText()).includes('2人'), '4人まで入れる卓でも、並んでいる2人で始まる');
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await a.click('#listener-roll');
+  await b.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.equal(room.state.match.round, 1, '振り直さない');
+  assert.equal(room.state.phase, 'child');
+  await a.locator('#my-status').filter({ hasText: '引き分け' }).waitFor({ state: 'visible', ...T });
+  assert.ok(!(await a.locator('#my-status').innerText()).includes('もう一度'));
+  await b.click('#listener-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual(room.state.result.rows.map((r) => [r.winner, r.mult]), [['draw', 0], ['parent', 1]]);
+  assert.deepEqual(Object.values(room.players).map((p) => [p.points, p.wins, p.losses, p.drinks]), [[100, 0, 0, 0], [90, 0, 1, 1]]);
+  assert.deepEqual(room.state.host, { points: 110, wins: 1, losses: 0, drinks: 0 });
+  assert.ok((await host.locator('#screen-host .arena .kid.draw').innerText()).includes('引き分け'));
+  assert.ok((await host.locator('#screen-host .arena .kid.lose').innerText()).includes('1口 × 1 飲む'));
+  assert.ok((await host.locator('#screen-host [data-ref="log"]').innerText()).includes('引き分け'));
+  await b.locator('#my-status').filter({ hasText: '1口 × 1 飲む' }).waitFor({ state: 'visible', ...T });
+  await context.close();
+});
+
+test('複数人: 並んでいるのが1人なら今までどおり1対1(引き分けはもう一度)。人数は親機でいつでも変えられる', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa']], { table: '4' });
+  const kid = kids[0].page;
+  assert.equal((await readRoom(host, code)).settings.table, 4);
+  assert.equal(await host.locator('#start-match').innerText(), '対決スタート');
+  assert.ok((await kid.locator('#screen-listener [data-ref="table-note"]').innerText()).includes('4人まで'));
+  await host.evaluate(() => { Math.random = () => 0.5; }); // 出目は毎回 4ゾロ → 引き分け
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#screen-host .arena.multi').count(), 0, '1人なら1対1の並び');
+  assert.equal(await host.locator('#screen-host .arena .fighter.child .fname').innerText(), 'うさ');
+  await host.click('#host-roll');
+  await kid.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await kid.click('#listener-roll');
+  await host.locator('.arena .center .status').filter({ hasText: 'もう一度' }).waitFor({ state: 'visible', ...T });
+  assert.equal((await readRoom(host, code)).state.match.round, 2);
+  // 一度に対決する人数を 2 人に変える(対戦中でも変えられ、次の「対決スタート」から効く)
+  await host.click('#table-pick [data-table="2"]');
+  await host.locator('#table-pick [data-table="2"][aria-pressed="true"]').waitFor({ state: 'visible', ...T });
+  assert.equal((await readRoom(host, code)).settings.table, 2);
+  await kid.locator('#screen-listener [data-ref="table-note"]').filter({ hasText: '2人まで' }).waitFor({ state: 'visible', ...T });
+  await host.click('#table-pick [data-table="1"]');
+  await kid.locator('#screen-listener [data-ref="table-note"]').filter({ hasText: '1人ずつ' }).waitFor({ state: 'visible', ...T });
+  await context.close();
+});
+
+test('複数人: 設定の無い前からの部屋は4人まで同時に対決でき、5人目は列に残る', async () => {
+  const { host, context, code } = await setupMatch([['い', 'kappa'], ['ろ', 'akaoni'], ['は', 'kaguya'], ['に', 'inu'], ['ほ', 'saru']], { table: '1' });
+  await host.evaluate((c) => { // 前の版で作った部屋をまねる(settings.table が無い)
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    delete db.rooms[c].settings.table;
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+  }, code);
+  await host.reload();
+  await host.locator('#start-match').filter({ hasText: '4人' }).waitFor({ state: 'visible', ...T });
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  const room = await readRoom(host, code);
+  assert.equal(room.state.match.uids.length, 4);
+  assert.equal(Object.keys(room.queue).length, 1, '5人目は順番待ちに残る');
+  assert.equal(await host.locator('#screen-host .arena.multi .kid').count(), 4);
+  assert.equal(await host.locator('#queue .queue-row').count(), 1);
+  await context.close();
+});
+
+test('複数人: 代わりに振るは今の番の人の投げになり、番でない人の要求は捨てる。途中で開き直しても続きから', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { table: '2' }, '&proxy=300');
+  const [a, b] = kids.map((k) => k.page);
+  const [ua, ub] = [await uidOf(a), await uidOf(b)];
+  await fixDice(host, diceSeq([5, 5, 2], [1, 3, 6], [4, 4, 4], [3, 3, 1]));
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await host.locator('#roll-for-child').waitFor({ state: 'visible', ...T });
+  await host.click('#roll-for-child'); // うさの1投目(役なし)
+  await pollUntil(async () => (await readRoom(host, code)).state.match.kids[ua].throws?.length === 1);
+  let room = await readRoom(host, code);
+  assert.equal(room.state.lastThrow.uid, ua);
+  assert.equal(room.state.match.turn, 0, '役が出るまでは同じ人の番');
+  // 番でない たろ が「振る」要求を直接書いても、何も起きない
+  const before = room.state.seq;
+  await b.evaluate((c) => {
+    const uid = sessionStorage.getItem('chinchiro.uid');
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    db.rooms[c].actions = { [uid]: { type: 'roll', at: Date.now() } };
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+    new BroadcastChannel('chinchiro-mock').postMessage({ type: 'change', tree: db });
+  }, code);
+  await host.waitForTimeout(600);
+  room = await readRoom(host, code);
+  assert.equal(room.state.seq, before, 'state は変わらない');
+  assert.equal(room.actions, undefined, '要求は消される');
+  // 親機を開き直しても、同じ人の番から続けられる
+  await host.reload();
+  await host.locator('#screen-host .arena.multi .kid.turn').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#screen-host .arena .kid.turn .kname').innerText(), 'うさ');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await a.reload(); // スマホも開き直す
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([4, 4, 4], [3, 3, 1]));
+  await a.click('#listener-roll');
+  await b.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await b.click('#listener-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual(room.state.result.rows.map((r) => [r.childUid, r.winner, r.mult]), [[ua, 'child', 3], [ub, 'parent', 1]]);
+  await context.close();
+});
+
+test('複数人: 登場シーンに全員が並び、1人決まるたびに短い結果、最後に全員のまとめが出る(全端末)', async () => {
+  const { page: host, context, errors } = await newPage(null, 'index.html?mock=1', { width: 1280, height: 720 });
+  const code = await createRoom(host, { name: 'おやま', table: '2' });
+  const { page: a } = await joinAs(context, code, 'うさ', 'kappa');
+  const { page: b } = await joinAs(context, code, 'たろ', 'akaoni');
+  await host.locator('#queue .queue-row').nth(1).waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([5, 5, 2], [4, 4, 4], [1, 2, 3]));
+  await host.click('#start-match');
+  // 登場: 親と、子2人の小さいカード
+  await host.locator('#stage-overlay:not([hidden]) .intro.multi').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#stage .intro .fighter-card.mini').count(), 2);
+  const intro = await host.locator('#stage .intro').innerText();
+  for (const t of ['おやま', 'うさ', 'たろ', 'VS']) assert.ok(intro.includes(t), intro);
+  await b.locator('#stage-overlay:not([hidden]) .intro.multi').waitFor({ state: 'visible', ...T });
+  await host.locator('#host-roll').waitFor({ state: 'visible', timeout: 10000 });
+  await host.click('#host-roll');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', timeout: 20000 });
+  await a.click('#listener-roll');
+  // うさの勝負が決まった: 親 対 うさ の短い結果シーン(まとめではない)
+  await host.locator('#stage .result-scene .win-badge').waitFor({ state: 'visible', timeout: 25000 });
+  assert.equal(await host.locator('#stage .result-scene.multi').count(), 0);
+  const one = await host.locator('#stage .result-scene').innerText();
+  for (const t of ['うさ の勝ち', '4ゾロ', 'おやま → うさ に 30点']) assert.ok(one.includes(t), one);
+  await b.locator('#listener-roll').waitFor({ state: 'visible', timeout: 20000 });
+  assert.equal(await phaseOf(host, code), 'child', '1人決まっても対戦は続く');
+  await b.click('#listener-roll');
+  // 全員終わった: まとめ(子が1人1行)
+  await host.locator('#stage .result-scene.multi .kid-result.show').nth(1).waitFor({ state: 'visible', timeout: 30000 });
+  await host.locator('#stage .result-scene.multi.show-pay').waitFor({ state: 'visible', ...T });
+  const sum = await host.locator('#stage .result-scene.multi').innerText();
+  for (const t of ['おやま 1勝1敗', 'うさ', 'たろ', '4ゾロ', 'ヒフミ', '勝ち', '負け', '+30点', '-20点', '合計 -10点']) assert.ok(sum.includes(t), sum);
+  assert.equal(await host.locator('#stage .kid-result.win').count(), 1);
+  assert.equal(await host.locator('#stage .kid-result.lose').count(), 1);
+  assert.equal(await host.locator('#stage .kid-result .mdice').count(), 6, '2人ぶんの出目');
+  await a.locator('#stage .result-scene.multi').waitFor({ state: 'visible', timeout: 30000 });
+  await host.locator('#stage-overlay[hidden]').waitFor({ state: 'attached', timeout: 15000 });
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('代わりに振る: 番の人の接続が切れているときは、20秒待たずにすぐ出る', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa']]); // proxy は既定(20秒)のまま
+  const kid = kids[0].page;
+  await fixDice(host, FIX_PARENT_4ZORO_CHILD_6ME);
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await kid.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await host.waitForTimeout(300);
+  assert.equal(await host.locator('#roll-for-child').isVisible(), false, 'つながっている間は待つ');
+  await kid.evaluate((c) => { // 接続が切れた印(online=false)。本番では回線が切れると同期先が自動で付ける
+    const uid = sessionStorage.getItem('chinchiro.uid');
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    db.rooms[c].players[uid].online = false;
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+    new BroadcastChannel('chinchiro-mock').postMessage({ type: 'change', tree: db });
+  }, code);
+  await host.locator('#roll-for-child').waitFor({ state: 'visible', timeout: 3000 });
+  await host.click('#roll-for-child');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  assert.equal((await readRoom(host, code)).state.result.winner, 'parent');
   await context.close();
 });

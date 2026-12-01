@@ -907,8 +907,11 @@ const ChinchiroAnim = (() => {
     /**
      * 結果シーン: 両者の出目と役を並べ、勝った側に WIN、見出し(誰の勝ち)、理由、支払い。タップで飛ばせる。
      * info = { headline, why, pay, winner: 'parent'|'child'|'draw', parent: {name,char,color,handLabel,diceHtml}, child: {...}|null }
+     * info.brief: 複数人対戦の1人ぶん(このあと次の人が振るので短く)。info.rows があれば複数人のまとめ(playResultMulti)。
      */
     async function playResult(info, opts = {}) {
+      if (Array.isArray(info.rows)) return playResultMulti(info, opts);
+      const brief = !!info.brief;
       reset();
       el.avatar.hidden = true;
       el.bubble.textContent = '';
@@ -936,18 +939,18 @@ const ChinchiroAnim = (() => {
         await sleep(60);
       } else {
         sounds.whoosh();
-        await sleep(600); if (run !== running) return;
+        await sleep(brief ? 400 : 600); if (run !== running) return;
         if (winCard) {
           winCard.classList.add('win'); winCard.appendChild(badge); loseCard.classList.add('lose');
           fxFlash('white', 300); fxShake(true); sounds.boom(); sounds.chime(info.winner === 'parent' ? 'gold' : 'rainbow');
           fxParticles(rnd0, 36, ['#ffd93d', '#ff4d4d', '#3b8cff', '#2ec27e', '#fff'], true);
         } else { sounds.thud(); }
-        await sleep(500); if (run !== running) return;
+        await sleep(brief ? 350 : 500); if (run !== running) return;
         scene.classList.add('show-head');
         sounds.voice(VOICE_LINES[vkey], vkey);
-        await sleep(700); if (run !== running) return;
+        await sleep(brief ? 450 : 700); if (run !== running) return;
         scene.classList.add('show-pay');
-        await sleep(draw ? 900 : 1800);
+        await sleep(brief ? 1100 : draw ? 900 : 1800);
       }
       if (run !== running) return;
       el.hud.innerHTML = '';
@@ -955,7 +958,74 @@ const ChinchiroAnim = (() => {
       running = null;
     }
 
-    /** 対決スタートの登場シーン: 両者が左右から滑り込み、VS が叩き込まれ、「対決スタート!」。タップで飛ばせる。 */
+    /**
+     * 複数人対戦のまとめ: 左に親の出目と役、右に子を1人1行(出目・役・勝ち/負け/引き分け)で並べ、見出しと合計。タップで飛ばせる。
+     * info = { headline, why, pay, kind: 'parent'|'child'|'draw', parent: {name,char,color,handLabel,diceHtml},
+     *          rows: [{ name, char, color, handLabel, diceHtml, cls: 'win'|'lose'|'draw', label, detail }] }
+     * 名前や文言は textContent で入れる(diceHtml だけは呼び出し側が作った HTML)。
+     */
+    async function playResultMulti(info, opts = {}) {
+      reset();
+      el.avatar.hidden = true;
+      el.bubble.textContent = '';
+      root.classList.add('playing', 'intro-on');
+      const run = { anims: [], timers: [], wakers: [], stops: [], skipped: false };
+      running = run;
+      const quick = !!opts.reduced;
+      const scene = document.createElement('div'); scene.className = 'result-scene multi';
+      const head = document.createElement('div'); head.className = 'headline'; head.textContent = info.headline || '';
+      const left = fighterCard(info.parent, 'left', '親', info.parent);
+      const list = document.createElement('div'); list.className = 'kid-results';
+      const rowEls = (info.rows || []).map((k) => {
+        const row = document.createElement('div'); row.className = `kid-result ${k.cls === 'win' || k.cls === 'lose' ? k.cls : 'draw'}`;
+        const av = document.createElement('span'); av.className = 'avatar'; av.style.setProperty('--c', k.color || '#2b2d5c');
+        if (k.char && typeof SugorokuArt !== 'undefined' && Object.hasOwn(SugorokuArt.CHAR_ART, k.char)) av.innerHTML = SugorokuArt.CHAR_ART[k.char]();
+        const name = document.createElement('b'); name.className = 'kr-name'; name.textContent = k.name || '挑戦者';
+        const dice = document.createElement('span'); dice.className = 'kr-dice'; dice.innerHTML = k.diceHtml || '';
+        const hand = document.createElement('em'); hand.className = 'kr-hand'; hand.textContent = k.handLabel || '';
+        const out = document.createElement('span'); out.className = 'kr-out';
+        const label = document.createElement('b'); label.textContent = k.label || '';
+        const detail = document.createElement('small'); detail.textContent = k.detail || '';
+        out.append(label, detail);
+        row.append(av, name, dice, hand, out);
+        list.appendChild(row);
+        return row;
+      });
+      const why = document.createElement('div'); why.className = 'why'; why.textContent = info.why || '';
+      const pay = document.createElement('div'); pay.className = 'pay'; pay.textContent = info.pay || '';
+      scene.append(head, left, list, why, pay);
+      el.hud.appendChild(scene);
+      const vkey = info.kind === 'parent' ? 'win_parent' : info.kind === 'child' ? 'win_child' : 'draw';
+      if (quick) {
+        for (const r of rowEls) r.classList.add('show');
+        scene.classList.add('show-head', 'show-pay');
+        await sleep(60);
+      } else {
+        sounds.whoosh();
+        await sleep(450); if (run !== running) return;
+        for (const r of rowEls) { // 1人ずつ結果を出す
+          r.classList.add('show');
+          if (r.classList.contains('win')) sounds.chime(); else sounds.thud();
+          await sleep(380); if (run !== running) return;
+        }
+        scene.classList.add('show-head');
+        fxFlash('white', 300); fxShake(true); sounds.boom();
+        if (info.kind !== 'draw') { sounds.chime(info.kind === 'parent' ? 'gold' : 'rainbow'); fxParticles(rnd0, 36, ['#ffd93d', '#ff4d4d', '#3b8cff', '#2ec27e', '#fff'], true); }
+        sounds.voice(VOICE_LINES[vkey], vkey);
+        await sleep(800); if (run !== running) return;
+        scene.classList.add('show-pay');
+        await sleep(2400);
+      }
+      if (run !== running) return;
+      el.hud.innerHTML = '';
+      root.classList.remove('playing', 'intro-on');
+      running = null;
+    }
+
+    /**
+     * 対決スタートの登場シーン: 両者が左右から滑り込み、VS が叩き込まれ、「対決スタート!」。タップで飛ばせる。
+     * child に並び(2人以上)を渡すと、右側に全員の小さいカードを並べる。
+     */
     async function playIntro(parent, child, opts = {}) {
       reset();
       el.avatar.hidden = true;
@@ -968,7 +1038,14 @@ const ChinchiroAnim = (() => {
       const intro = document.createElement('div'); intro.className = 'intro';
       const vs = document.createElement('div'); vs.className = 'vs-burst'; vs.innerHTML = '<span class="vs">VS</span>';
       const start = document.createElement('div'); start.className = 'start-text'; start.textContent = '対決スタート!';
-      intro.append(card(parent, 'left', '親'), vs, card(child, 'right', '挑戦者'), start);
+      const kids = Array.isArray(child) ? child : [child];
+      let right;
+      if (kids.length > 1) {
+        intro.classList.add('multi');
+        right = document.createElement('div'); right.className = `fighter-group right n${Math.min(kids.length, 4)}`;
+        kids.forEach((k, i) => { const c = card(k, 'mini', `${i + 1}番`); c.style.animationDelay = `${i * 0.08}s`; right.appendChild(c); });
+      } else right = card(kids[0], 'right', '挑戦者');
+      intro.append(card(parent, 'left', '親'), vs, right, start);
       el.hud.appendChild(intro);
       if (quick) { await sleep(60); }
       else {

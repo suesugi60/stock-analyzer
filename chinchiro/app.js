@@ -144,7 +144,8 @@
   }
 
   // ---------- 親機: 入口 ----------
-  let setup = { name: '', char: 'momotaro', mode: 'points', unit: 10, drinkUnit: 'sip', startPoints: 100, customStart: '' };
+  let setup = { name: '', char: 'momotaro', mode: 'points', unit: 10, drinkUnit: 'sip', startPoints: 100, customStart: '', table: L.DEFAULT_TABLE };
+  const TABLES = Array.from({ length: L.MAX_TABLE }, (_, i) => i + 1); // 一度に対決する人数の選択肢(1〜4)
   /** 設定画面の持ち点(自由入力は 1〜99999 の整数だけ採用、それ以外は 100)。 */
   function chosenStart() {
     if (setup.startPoints !== 'custom') return L.startPoints({ startPoints: setup.startPoints });
@@ -169,6 +170,7 @@
   function renderEntry() {
     setAvatar($('host-avatar'), setup.char, '#ff4d4d');
     if ($('host-name').value !== setup.name) $('host-name').value = setup.name;
+    renderChoices($('table-choices'), TABLES.map((n) => ({ attr: 'table', value: n, label: `${n}人`, hint: n === 1 ? '1対1' : `${n}人まで同時` })), setup.table, (v) => { setup.table = Number(v); });
     renderChoices($('mode-choices'), Object.entries(MODE_LABEL).map(([k, v]) => ({ attr: 'mode', value: k, label: v.label, hint: k === 'points' ? `持ち点${chosenStart()}から` : v.hint })), setup.mode, (v) => { setup.mode = v; });
     renderChoices($('start-choices'), L.START_POINTS.map((p) => ({ attr: 'start', value: p, label: `${p}点`, hint: 'みんなこの点から' })).concat([{ attr: 'start', value: 'custom', label: '自由', hint: '好きな点' }]), setup.startPoints, (v) => { setup.startPoints = v === 'custom' ? 'custom' : Number(v); });
     $('start-custom-row').hidden = setup.startPoints !== 'custom';
@@ -184,6 +186,7 @@
       if (MODE_LABEL[saved.mode]) setup.mode = saved.mode;
       if (L.POINT_UNITS.includes(saved.unit)) setup.unit = saved.unit;
       if (L.DRINK_UNITS[saved.drinkUnit]) setup.drinkUnit = saved.drinkUnit;
+      if (TABLES.includes(saved.table)) setup.table = saved.table;
       if (L.START_POINTS.includes(saved.startPoints) || saved.startPoints === 'custom') setup.startPoints = saved.startPoints;
       if (typeof saved.customStart === 'string') { setup.customStart = saved.customStart; $('start-custom').value = saved.customStart; }
     }
@@ -198,7 +201,7 @@
     setup.name = safeName($('host-name').value) || '配信者';
     const c = await SY.allocateRoomCode(backend);
     const start = chosenStart();
-    const settings = { mode: setup.mode, unit: setup.unit, drinkUnit: setup.drinkUnit, hostName: setup.name, hostChar: setup.char, startPoints: start };
+    const settings = { mode: setup.mode, unit: setup.unit, drinkUnit: setup.drinkUnit, hostName: setup.name, hostChar: setup.char, startPoints: start, table: L.tableSize({ table: setup.table }) };
     await backend.set(`rooms/${c}`, { hostUid: backend.uid, createdAt: backend.serverTimestamp(), settings, state: L.createState(start) });
     store.set(KEY_SETUP, setup);
     store.set(KEY_HOST, { code: c, uid: backend.uid });
@@ -297,6 +300,13 @@
     window.QRCode.toCanvas(canvas, text, { width: 84, margin: 1 }, (err) => { if (err) { canvas.hidden = true; if (urlEl) urlEl.classList.add('big'); } });
   }
 
+  /** 順番待ちの並び(早く並んだ順の uid)。参加情報が無い人・ブロックした人は入れない。 */
+  function queueOrder(rm) {
+    const players = (rm && rm.players) || {};
+    return Object.entries((rm && rm.queue) || {}).filter(([uid]) => players[uid] && !players[uid].banned)
+      .sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)).map(([uid]) => uid);
+  }
+
   function unitLabel(settings) { return (L.DRINK_UNITS[settings.drinkUnit] || L.DRINK_UNITS.sip).label; }
 
   function fighterHtml(cls, char, color, name, sub, handText, handSub, turn, extraCls = '', throwsHtml = '') {
@@ -311,6 +321,28 @@
     if (side.hand) return [side.hand.label + (side.hand.lose || side.hand.type === 'none' ? '' : ` (×${side.hand.mult})`), `${side.throws.length}投目`];
     if (side.throws.length) return [Number.isFinite(L.MAX_THROWS) ? `目なし… あと${L.MAX_THROWS - side.throws.length}投` : '目なし… 振り直し', `${side.throws.length}投目`];
     return ['', ''];
+  }
+
+  /** ロビーで親機に出す案内(何人と始まるか)。 */
+  function multiHint(rm) {
+    const n = Math.min(queueOrder(rm).length, L.tableSize(rm.settings));
+    return n > 1 ? `「対決スタート」で先頭の${n}人と同時に対決` : '「対決スタート」で先頭の人と対決';
+  }
+
+  /** 複数人対戦の、子1人ぶんの行(キャラ・名前・役・投げた目・勝ち負け)。 */
+  function kidRowHtml(uid, st, players, settings) {
+    const m = st.match;
+    const p = players[uid];
+    const side = m.kids[uid];
+    const row = L.rowFor(m, uid, settings); // 勝負が決まっていれば結果
+    const out = row ? W.kidOutcome(row, settings) : null;
+    const turn = L.currentChild(st) === uid;
+    const hand = sideText(side)[0] || (row ? '(振らずに勝ち)' : '');
+    const badge = out ? `<b>${esc(out.label)}</b>${out.detail ? `<small>${esc(out.detail)}</small>` : ''}` : turn ? '<b>振る番</b>' : '<small>待ち</small>';
+    return `<div class="kid${turn ? ' turn' : ''}${out ? ` ${out.cls}` : ''}${uid === backend.uid ? ' me' : ''}">` +
+      `<span class="avatar" data-char="${p && validChar(p.char) ? p.char : ''}" style="--c:${colorFor(uid)}">${charArt(p && p.char)}</span>` +
+      `<div class="kmain"><div class="kname">${esc(displayName(uid, players, 'リスナー'))}</div><div class="khand">${esc(hand)}</div>${W.throwsHtml(side.throws)}</div>` +
+      `<div class="kout">${badge}</div></div>`;
   }
 
   let confettiSeq = null;
@@ -368,33 +400,43 @@
     // 対戦の場
     if (r.arena) {
       const m = st.match;
-      const child = m ? players[m.childUid] : null;
+      const uids = m ? m.uids : [];
+      const multi = uids.length > 1; // 2人以上で同時に対決
+      const cur = L.currentChild(st);
+      const child = m ? players[uids[0]] : null; // 1対1のときの相手
       const childName = child ? (child.hidden ? '？？？' : (child.name || 'リスナー')) : '挑戦者';
+      const kid = m && uids.length ? m.kids[uids[0]] : null;
+      const hostName = settings.hostName || '配信者';
       const [ph, phs] = sideText(m && m.parent);
-      const [ch, chs] = sideText(m && m.child);
+      const [ch, chs] = sideText(kid);
       let center = '<div class="vs">VS</div>';
       let status = '';
       let drink = '';
-      if (st.phase === 'lobby') status = Object.keys(room.queue || {}).length ? (readonly ? '次の対決を待っています' : '「対決スタート」で先頭の人と対決') : '挑戦者を待っています';
+      let hostWon = false;
+      if (st.phase === 'lobby') status = Object.keys(room.queue || {}).length ? (readonly ? '次の対決を待っています' : multiHint(room)) : '挑戦者を待っています';
       else if (st.phase === 'parent') status = (m.round > 1 && m.parent.throws.length === 0 ? `引き分け → もう一度! (${m.round}回戦) ` : '') + `親の番(${m.parent.throws.length + 1}/${L.MAX_THROWS}投)`;
-      else if (st.phase === 'child') status = `${childName} さんの番(${m.child.throws.length + 1}/${L.MAX_THROWS}投)`;
+      else if (st.phase === 'child') status = `${multi ? displayName(cur, players, 'リスナー') : childName} さんの番(${(cur ? m.kids[cur].throws.length : 0) + 1}/${L.MAX_THROWS}投)`;
       else if (st.phase === 'result' && st.result) {
         const res = st.result;
-        const sum = W.resultSummary(res, { host: settings.hostName || '配信者', child: childName }, settings);
+        const sum = multi ? W.multiSummary(res, hostName, settings) : W.resultSummary(res, { host: hostName, child: childName }, settings);
         center = `<div class="win-name">${esc(sum.headline)}</div><div class="why">${esc(sum.why)}</div>`;
         status = '';
         drink = sum.pay;
+        hostWon = multi ? sum.kind === 'parent' : res.winner === 'parent';
       } else if (st.phase === 'closed') status = '部屋は閉じました';
       const res = st.phase === 'result' ? st.result : null;
-      // この相手とのこれまでの戦歴(配信者から見た勝ち負け)
-      const rec = child ? W.versusText(child) : '';
-      const h2h = !child ? '' : rec ? `<span class="h2h">これまで ${esc(settings.hostName || '配信者')} の <b>${esc(rec)}</b></span>` : '<span class="h2h">はじめての対戦</span>';
+      // この相手とのこれまでの戦歴(配信者から見た勝ち負け)。複数人のときは右の「戦歴」で見る
+      const rec = child && !multi ? W.versusText(child) : '';
+      const h2h = !child || multi ? '' : rec ? `<span class="h2h">これまで ${esc(hostName)} の <b>${esc(rec)}</b></span>` : '<span class="h2h">はじめての対戦</span>';
+      const right = multi
+        ? `<div class="kids">${uids.map((uid) => kidRowHtml(uid, st, players, settings)).join('')}</div>`
+        : child
+          ? fighterHtml('child', child.char, colorFor(uids[0]), childName, `挑戦者 ${m.round > 1 ? `(${m.round}回戦)` : ''}`, ch, chs, st.phase === 'child', res && res.winner === 'child' ? 'winner' : '', W.throwsHtml(kid && kid.throws))
+          : fighterHtml('child empty', 'binbo', '#ccc', '挑戦者', '順番待ちから', '', '', false);
       const arenaHtml =
-        fighterHtml('host', settings.hostChar, '#ff4d4d', settings.hostName || '配信者', '親', ph, phs, st.phase === 'parent', res && res.winner === 'parent' ? 'winner' : '', W.throwsHtml(m && m.parent.throws)) +
-        `<div class="center">${center}<span class="status">${esc(status)}</span>${drink ? `<span class="drink">${esc(drink)}</span>` : ''}${h2h}</div>` +
-        (child
-          ? fighterHtml('child', child.char, colorFor(m.childUid), childName, `挑戦者 ${m.round > 1 ? `(${m.round}回戦)` : ''}`, ch, chs, st.phase === 'child', res && res.winner === 'child' ? 'winner' : '', W.throwsHtml(m && m.child.throws))
-          : fighterHtml('child empty', 'binbo', '#ccc', '挑戦者', '順番待ちから', '', '', false));
+        fighterHtml('host', settings.hostChar, '#ff4d4d', hostName, '親', ph, phs, st.phase === 'parent', hostWon ? 'winner' : '', W.throwsHtml(m && m.parent.throws)) +
+        `<div class="center">${center}<span class="status">${esc(status)}</span>${drink ? `<span class="drink">${esc(drink)}</span>` : ''}${h2h}</div>` + right;
+      r.arena.classList.toggle('multi', multi);
       if (r.arena.dataset.last !== arenaHtml) { r.arena.innerHTML = arenaHtml; r.arena.dataset.last = arenaHtml; }
     }
     if (r.legend && !r.legend.innerHTML) r.legend.innerHTML = W.legendHtml();
@@ -403,7 +445,7 @@
       if (r.log.dataset.last !== logHtml) { r.log.innerHTML = logHtml; r.log.dataset.last = logHtml; }
     }
     // 結果の紙吹雪(全端末。結果ごとに1回)
-    if (st.phase === 'result' && st.result && st.result.winner !== 'draw') {
+    if (st.phase === 'result' && st.result && L.resultRows(st.result).some((x) => x.winner !== 'draw')) {
       if (confettiSeq !== st.seq) { confettiSeq = st.seq; showConfetti(); }
     } else if (!$('confetti').hidden) {
       $('confetti').hidden = true;
@@ -411,12 +453,14 @@
     }
     // 順番待ち
     if (r.queue) {
-      const q = Object.entries(room.queue || {}).filter(([uid]) => players[uid] && !players[uid].banned).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+      const q = queueOrder(room);
+      const table = L.tableSize(settings);
+      if (r['table-note']) r['table-note'].textContent = table > 1 ? `一度に${table}人まで対決` : '1人ずつ対決';
       r.queue.innerHTML = q.length ? '' : '<div class="empty-note">まだ誰もいません。QR か URL から参加してもらおう</div>';
-      q.forEach(([uid, _q], i) => {
+      q.forEach((uid, i) => {
         const p = players[uid];
         const row = document.createElement('div');
-        row.className = 'queue-row';
+        row.className = 'queue-row' + (i < table ? ' next' : ''); // 次の対決に入る人
         row.dataset.uid = uid;
         const pts = settings.mode !== 'drink' ? `${p.points ?? startPts(settings)}点` : `${p.wins ?? 0}勝${p.losses ?? 0}敗`;
         row.innerHTML = `<span class="rno">${i + 1}</span><span class="avatar sm" style="--c:${colorFor(uid)}">${charArt(p.char)}</span>` +
@@ -427,10 +471,10 @@
     }
     // 戦歴(相手ごと。配信者から見た勝ち負け。いま対戦している相手は色を付ける)
     if (r.versus) {
-      const nowUid = st.match && (st.phase === 'parent' || st.phase === 'child' || st.phase === 'result') ? st.match.childUid : null;
+      const nowUids = st.match && (st.phase === 'parent' || st.phase === 'child' || st.phase === 'result') ? st.match.uids : [];
       const list = W.versusList(players);
       const html = list.length
-        ? list.map((v) => `<div class="rank-row2${v.uid === nowUid ? ' now' : ''}"><span class="avatar sm" style="--c:${colorFor(v.uid)}">${charArt(v.char)}</span><span class="qname">${esc(v.name)}</span><span class="vrec">${v.wins}勝${v.losses}敗</span></div>`).join('')
+        ? list.map((v) => `<div class="rank-row2${nowUids.includes(v.uid) ? ' now' : ''}"><span class="avatar sm" style="--c:${colorFor(v.uid)}">${charArt(v.char)}</span><span class="qname">${esc(v.name)}</span><span class="vrec">${v.wins}勝${v.losses}敗</span></div>`).join('')
         : '<div class="empty-note">まだ対戦がありません</div>';
       if (r.versus.dataset.last !== html) { r.versus.innerHTML = html; r.versus.dataset.last = html; }
     }
@@ -456,9 +500,17 @@
     if (role !== 'host' || !shown) return;
     const room = shown;
     const st = room.state || {};
-    const hasQueue = Object.keys(room.queue || {}).length > 0;
-    const child = st.match && (room.players || {})[st.match.childUid];
-    $('start-match').hidden = playing || !(st.phase === 'lobby' && hasQueue);
+    const players = room.players || {};
+    const table = L.tableSize(room.settings);
+    const startN = Math.min(queueOrder(room).length, table); // 「対決スタート」で卓に着く人数
+    const again = st.match ? st.match.uids.filter((u) => players[u] && !players[u].banned) : []; // もう一回できる人
+    $('start-match').hidden = playing || !(st.phase === 'lobby' && startN > 0);
+    $('start-match').textContent = startN > 1 ? `対決スタート(${startN}人と同時に)` : '対決スタート';
+    // 一度に対決する人数(いつでも変えられる。次の「対決スタート」から効く)
+    const tp = $('table-pick');
+    const tpHtml = '<span>一度に対決する人数</span>' + TABLES.map((n) => `<button type="button" class="btn tbtn" data-table="${n}" aria-pressed="${n === table}">${n}人</button>`).join('');
+    if (tp.dataset.last !== tpHtml) { tp.innerHTML = tpHtml; tp.dataset.last = tpHtml; }
+    tp.hidden = false;
     $('host-roll').hidden = playing || st.phase !== 'parent';
     if (st.phase === 'child' && st.match) {
       const key = String(st.seq);
@@ -468,13 +520,16 @@
         clearTimeout(proxyTimer);
         proxyTimer = setTimeout(renderHostControls, PROXY_ROLL_MS + 50);
       }
-      $('roll-for-child').hidden = playing || Date.now() - childTurnSince < PROXY_ROLL_MS;
+      const cur = L.currentChild(st);
+      const gone = !!(cur && players[cur] && players[cur].online === false); // 接続が切れている人は待たない
+      $('roll-for-child').hidden = playing || (!gone && Date.now() - childTurnSince < PROXY_ROLL_MS);
     } else {
       childTurnKey = null;
       $('roll-for-child').hidden = true;
     }
     $('next-match').hidden = playing || st.phase !== 'result';
-    $('rematch').hidden = playing || st.phase !== 'result' || !child || child.banned;
+    $('rematch').hidden = playing || st.phase !== 'result' || again.length === 0;
+    $('rematch').textContent = again.length > 1 ? '同じメンバーでもう一回' : '同じ人ともう一回';
     $('reset-scores').hidden = playing || !(st.phase === 'lobby' || st.phase === 'result');
   }
 
@@ -527,6 +582,8 @@
     const r = await backend.get(`rooms/${c}`);
     if (!r || !r.hostUid) { show('screen-notfound'); return; }
     joinSettings = r.settings || null;
+    const joinTable = L.tableSize(joinSettings);
+    $('join-note').textContent = joinTable > 1 ? `配信者(親)と、最大${joinTable}人で同時にチンチロ対決!` : '配信者と1対1でチンチロ対決!';
     const me = (r.players || {})[backend.uid];
     if (me && me.banned) { show('screen-banned'); return; }
     const presence = Object.keys(r.presence || {}).length;
@@ -586,19 +643,28 @@
     const settings = room.settings || {};
     if (me && me.banned) { show('screen-banned'); return; }
     if (st.phase === 'closed') { show('screen-closed'); return; }
-    const queue = Object.entries(room.queue || {}).filter(([uid]) => (room.players || {})[uid] && !(room.players || {})[uid].banned)
-      .sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)).map(([uid]) => uid);
+    const queue = queueOrder(room);
     const pos = queue.indexOf(backend.uid);
-    const inMatch = st.match && st.match.childUid === backend.uid;
+    const m = st.match;
+    const inMatch = !!(m && m.uids.includes(backend.uid));
+    const multi = !!(m && m.uids.length > 1);
+    const cur = L.currentChild(st); // いま振る番の人
+    const table = L.tableSize(settings);
     sounds.setKeepAlive(!!inMatch); // 自分の対戦中だけ無音ループ(見ているだけの人の音楽を止めない)
     updateAudioBadge();
     let status = '見るだけ';
-    if (inMatch) status = st.phase === 'child' ? 'あなたの番!' : st.phase === 'parent' ? (st.match.round > 1 && st.match.parent.throws.length === 0 ? '引き分け! もう一度。親が振っています…' : '親が振っています…') : '結果';
-    else if (pos >= 0) status = `あなたは ${pos + 1} 番目`;
+    if (inMatch) {
+      if (st.phase === 'parent') status = m.round > 1 && m.parent.throws.length === 0 ? '引き分け! もう一度。親が振っています…' : multi ? `親が振っています…(あなたは ${m.uids.indexOf(backend.uid) + 1}番目に振ります)` : '親が振っています…';
+      else if (st.phase === 'child' && cur === backend.uid) status = 'あなたの番!';
+      else if (st.phase === 'child') {
+        const mine = L.rowFor(m, backend.uid, settings); // 自分の勝負がもう決まっていれば結果
+        status = mine ? `${myResultText(mine, settings, true)} ほかの人が振っています…` : `${displayName(cur, room.players, 'リスナー')} さんの番(あなたは ${m.uids.indexOf(backend.uid) + 1}番目)`;
+      } else status = '結果';
+    } else if (pos >= 0) status = `あなたは ${pos + 1} 番目` + (table > 1 && pos < table ? '(次の対決に入ります)' : '');
     else if (me) status = '順番待ちから抜けています';
     $('my-status').textContent = status;
     const box = document.querySelector('.mystatus');
-    const myTurn = !!(inMatch && st.phase === 'child');
+    const myTurn = !!(inMatch && st.phase === 'child' && cur === backend.uid);
     box.classList.toggle('turn', myTurn);
     const turnKey = myTurn ? `${st.seq}` : null;
     if (turnKey && turnKey !== lastTurnKey) { try { navigator.vibrate?.(200); } catch { /* 非対応 */ } sounds.roll(); }
@@ -617,10 +683,8 @@
       $('my-record').textContent = '';
     }
     if (inMatch && st.phase === 'result' && st.result) {
-      const res = st.result;
-      let text = res.winner === 'child' ? 'あなたの勝ち!' : res.winner === 'parent' ? 'あなたの負け…' : '引き分け、もう一度!';
-      if (res.winner === 'parent' && settings.mode !== 'points') text += ` ${unitLabel(settings)} × ${res.mult} 飲む!`;
-      $('my-status').textContent = text;
+      const res = L.resultRows(st.result).find((x) => x.childUid === backend.uid);
+      if (res) $('my-status').textContent = myResultText(res, settings, multi);
     }
     $('requeue').hidden = !(me && pos < 0 && !inMatch);
     $('leave').hidden = !(pos >= 0);
@@ -630,12 +694,19 @@
     if (hostAbsentSeq !== null) $('my-status').textContent = '配信者の画面を待っています…';
     // 親機が演出を見終わる(state.watched が seq に追いつく)まで振れない。親機が落ちたときは WATCH_MS で諦める
     const hostDone = (st.watched || 0) >= st.seq || waitedTooLong(st.seq);
-    const myTurnNow = inMatch && L.canThrow(st, 'child') && !playing;
+    const myTurnNow = inMatch && L.canThrow(st, 'child', backend.uid) && !playing;
     if (myTurnNow && !hostDone && hostAbsentSeq === null) $('my-status').textContent = '配信者の画面の演出中…';
     const canRoll = myTurnNow && hostDone;
     $('listener-roll').hidden = !canRoll;
     $('listener-roll').disabled = rollRequested;
     $('listener-roll').textContent = rollRequested ? '振っています…' : '🎲 振る';
+  }
+
+  /** 自分の勝負の結果(「あなたの勝ち!」など)。複数人のときの引き分けは振り直さない。 */
+  function myResultText(res, settings, multi) {
+    let text = res.winner === 'child' ? 'あなたの勝ち!' : res.winner === 'parent' ? 'あなたの負け…' : multi ? '引き分け!' : '引き分け、もう一度!';
+    if (res.winner === 'parent' && settings.mode !== 'points') text += ` ${unitLabel(settings)} × ${res.mult} 飲む!`;
+    return text;
   }
 
   let seqSeen = { seq: null, at: 0 };
@@ -649,7 +720,7 @@
   let rollReqSeq = 0;
   let hostAbsentSeq = null; // この seq のまま親機が応えない
   async function listenerRoll() {
-    if (rollRequested || !room || playing || !L.canThrow(room.state, 'child') || room.state.match.childUid !== backend.uid) return;
+    if (rollRequested || !room || playing || !L.canThrow(room.state, 'child', backend.uid)) return;
     rollRequested = true;
     rollReqSeq = (room.state.lastThrow && room.state.lastThrow.seq) || 0;
     const reqStateSeq = room.state.seq;
@@ -673,39 +744,66 @@
   let playing = false;
   let pendingThrow = null;
   let pendingIntro = null;
-  let pendingResult = null;
+  let pendingResults = []; // 結果シーン(複数人は「1人ぶん」→「まとめ」の順に並ぶ)
   let resultKey = null;   // 結果シーンを出した state.seq
-  let introKey = null;    // 登場シーンを出した対戦(childUid:開始時の seq)
+  let introKey = null;    // 登場シーンを出した対戦(子の uid:開始時の seq)
   let introInit = false;
   /** 表示用の名前(非表示の人は ？？？)。 */
   function displayName(uid, players, fallback) {
     const p = (players || {})[uid];
     return p ? (p.hidden ? '？？？' : (p.name || fallback)) : fallback;
   }
-  /** 決着(phase=result)か引き分けの再戦開始なら結果シーンを予約する。途中から開いた端末は出さない。 */
+  /** 登場・結果シーンに出す1人ぶん(名前・キャラ・色)。 */
+  function kidCard(uid, players, fallback = 'リスナー') {
+    const p = (players || {})[uid];
+    return { name: p ? (p.hidden ? '？？？' : (p.name || fallback)) : '挑戦者', char: p && validChar(p.char) ? p.char : 'binbo', color: colorFor(uid) };
+  }
+  /**
+   * 結果シーンを予約する。途中から開いた端末は出さない。
+   * 1対1: 決着(phase=result)か、引き分けの再戦開始。
+   * 複数人: 子1人の勝負が決まるたびに短い結果、全員終わったらまとめ(親が負け役なら、まとめだけ)。
+   */
   function maybePlayResult() {
     const st = room.state;
     const m = st && st.match;
     const settings = room.settings || {};
     const players = room.players || {};
+    const multi = !!(m && m.uids.length > 1);
+    const lt = st.lastThrow;
     const finished = !!(st.phase === 'result' && st.result && m);
-    const drawn = !!(m && st.phase === 'parent' && m.round > 1 && m.parent.throws.length === 0 && m.lastDraw);
-    const key = finished || drawn ? `${st.seq}` : null;
+    const drawn = !!(m && !multi && st.phase === 'parent' && m.round > 1 && m.parent.throws.length === 0 && m.lastDraw);
+    const kidDone = !!(multi && lt && lt.by === 'child' && lt.seq === st.seq && lt.throw && lt.throw.hand && m.uids.includes(lt.uid)); // この投げで1人決まった
+    const key = finished || drawn || kidDone ? `${st.seq}` : null;
     if (resultKey === null) { resultKey = key || '0'; return false; }
     if (!key || key === resultKey) return false;
     resultKey = key;
     const hostName = settings.hostName || '配信者';
-    const childName = displayName(m.childUid, players, 'リスナー');
-    const result = finished ? st.result : { winner: 'draw', mult: 0, parentHand: m.lastDraw.parent, childHand: m.lastDraw.child };
-    const sum = W.resultSummary(result, { host: hostName, child: childName }, settings);
     const side = (s, hand) => ({ handLabel: hand ? hand.label : (s.throws.length ? '目なし' : ''), diceHtml: s.throws.length ? W.diceHtml(s.throws[s.throws.length - 1].dice) : '' });
-    const childP = players[m.childUid];
-    pendingResult = {
-      ...sum, winner: result.winner,
-      parent: { name: hostName, char: settings.hostChar, color: '#ff4d4d', ...side(m.parent, result.parentHand) },
-      child: { name: childName, char: childP && validChar(childP.char) ? childP.char : 'binbo', color: colorFor(m.childUid), ...side(m.child, result.childHand) },
+    const parentCard = (hand) => ({ name: hostName, char: settings.hostChar, color: '#ff4d4d', ...side(m.parent, hand) });
+    /** 親 対 子1人 の結果シーン。 */
+    const versus = (uid, result, extra = {}) => {
+      const sum = W.resultSummary(result, { host: hostName, child: displayName(uid, players, 'リスナー') }, settings, { again: !multi });
+      return { ...sum, winner: result.winner, ...extra, parent: parentCard(result.parentHand), child: { ...kidCard(uid, players), ...side(m.kids[uid], result.childHand) } };
     };
-    if (drawn) { pendingResult.parent.diceHtml = ''; pendingResult.child.diceHtml = ''; pendingResult.parent.handLabel = result.parentHand ? result.parentHand.label : ''; pendingResult.child.handLabel = result.childHand ? result.childHand.label : ''; }
+    if (kidDone) { const row = L.rowFor(m, lt.uid, settings); if (row) pendingResults.push(versus(lt.uid, row, { brief: true })); }
+    if (finished && multi) {
+      const sum = W.multiSummary(st.result, hostName, settings);
+      pendingResults.push({
+        ...sum, parent: parentCard(st.result.parentHand),
+        rows: L.resultRows(st.result).map((row) => {
+          const s = m.kids[row.childUid] || { throws: [] };
+          return { ...kidCard(row.childUid, players), ...side(s, row.childHand), handLabel: row.childHand ? row.childHand.label : '(振らず)', ...W.kidOutcome(row, settings) };
+        }),
+      });
+    } else if (finished) {
+      pendingResults.push(versus(m.uids[0], st.result));
+    } else if (drawn) {
+      const result = { winner: 'draw', mult: 0, parentHand: m.lastDraw.parent, childHand: m.lastDraw.child };
+      const scene = versus(m.uids[0], result);
+      scene.parent.diceHtml = ''; scene.child.diceHtml = '';
+      scene.parent.handLabel = result.parentHand ? result.parentHand.label : ''; scene.child.handLabel = result.childHand ? result.childHand.label : '';
+      pendingResults.push(scene);
+    }
     runPlayback();
     return true;
   }
@@ -714,15 +812,16 @@
     const st = room.state;
     const m = st && st.match;
     const fresh = !!(m && st.phase === 'parent' && m.round === 1 && m.parent.throws.length === 0);
-    const key = fresh ? `${m.childUid}:${st.seq}` : null;
+    const key = fresh ? `${m.uids.join(',')}:${st.seq}` : null;
     if (!introInit) { introInit = true; introKey = key; return false; }
     if (!fresh || key === introKey) return false;
     introKey = key;
     const settings = room.settings || {};
-    const child = (room.players || {})[m.childUid];
+    const kids = m.uids.map((uid) => kidCard(uid, room.players));
+    pendingResults = []; // 前の対戦の結果シーンが残っていたら捨てる
     pendingIntro = {
       parent: { name: settings.hostName || '配信者', char: settings.hostChar, color: '#ff4d4d' },
-      child: { name: child ? (child.hidden ? '？？？' : (child.name || 'リスナー')) : '挑戦者', char: child && validChar(child.char) ? child.char : 'binbo', color: colorFor(m.childUid) },
+      child: kids.length > 1 ? kids : kids[0], // 2人以上なら全員を並べる
     };
     runPlayback(true);
     return true;
@@ -735,12 +834,14 @@
     if (!lt || seq <= playedSeq) return false;
     playedSeq = seq;
     const settings = room.settings || {};
-    const child = st.match ? (room.players || {})[st.match.childUid] : null;
+    const m = st.match;
+    const uid = lt.by === 'child' && m ? (lt.uid && m.uids.includes(lt.uid) ? lt.uid : m.uids[0]) : null; // 振った子
     const thrower = lt.by === 'parent'
       ? { name: settings.hostName || '配信者', char: settings.hostChar, color: '#ff4d4d' }
-      : { name: child ? (child.hidden ? '？？？' : (child.name || 'リスナー')) : '挑戦者', char: child && validChar(child.char) ? child.char : 'binbo', color: colorFor(st.match ? st.match.childUid : '') };
-    const side = st.match && st.match[lt.by];
+      : uid ? kidCard(uid, room.players) : { name: '挑戦者', char: 'binbo', color: colorFor('') };
+    const side = m && (lt.by === 'parent' ? m.parent : uid ? m.kids[uid] : null);
     const remaining = side && side.throws.length ? (Number.isFinite(L.MAX_THROWS) ? L.MAX_THROWS - side.throws.length : Infinity) : 0;
+    pendingResults = []; // 前の投げの結果シーンが残っていたら捨てる(古い場面を新しい投げの後に出さない)
     pendingThrow = { throwObj: lt.throw, thrower, remaining };
     runPlayback(true);
     return true;
@@ -754,7 +855,7 @@
     if (playing) { if (skipCurrent) stage.skip(); return; }
     playing = true;
     renderControlsOnly();
-    while (pendingIntro || pendingThrow || pendingResult) {
+    while (pendingIntro || pendingThrow || pendingResults.length) {
       $('stage-overlay').hidden = false;
       if (pendingIntro) {
         const i = pendingIntro;
@@ -768,8 +869,7 @@
         try { await stage.play(t.throwObj, { thrower: t.thrower, remaining: t.remaining, reduced: QUICK }); } catch (e) { console.warn('演出に失敗', e); }
         continue;
       }
-      const r = pendingResult;
-      pendingResult = null;
+      const r = pendingResults.shift();
       try { await stage.playResult(r, { reduced: QUICK }); } catch (e) { console.warn('結果シーンに失敗', e); }
     }
     $('stage-overlay').hidden = true;
@@ -780,7 +880,7 @@
   /** 親機: 今の state(seq)まで演出を見終わったことを書く。リスナーはこれを待ってから振れる。 */
   let watchedSent = null;
   function markWatched() {
-    if (role !== 'host' || !room || !room.state || playing || pendingIntro || pendingThrow || pendingResult) return;
+    if (role !== 'host' || !room || !room.state || playing || pendingIntro || pendingThrow || pendingResults.length) return;
     const seq = room.state.seq;
     if ((room.state.watched || 0) >= seq || watchedSent === seq) return;
     watchedSent = seq;
@@ -796,11 +896,15 @@
   const hostDo = (fn) => { hostQueue = hostQueue.then(fn).catch((e) => { console.warn(e); alert('進行に失敗しました: ' + SY.explainError(e)); }); return hostQueue; };
   const writeState = (st) => backend.set(`rooms/${code}/state`, st);
 
-  async function hostStartMatch(uid) {
+  /** 対戦を始める。uids は卓に着く子(振る順)。 */
+  async function hostStartMatch(uids) {
     const cur = room.state;
     if (cur.phase !== 'lobby' && cur.phase !== 'result') return; // 二度押し・遅れて届いた要求は無視
-    const st = L.startMatch(cur, uid);
-    await backend.update(`rooms/${code}`, { state: st, [`queue/${uid}`]: null }); // 列からの削除と対戦開始を1回で
+    if (!Array.isArray(uids) || !uids.length) return;
+    const st = L.startMatch(cur, uids);
+    const upd = { state: st };
+    for (const uid of st.match.uids) upd[`queue/${uid}`] = null; // 列からの削除と対戦開始を1回で
+    await backend.update(`rooms/${code}`, upd);
   }
   /** 全員の点数を持ち点に戻し、勝敗・飲みを 0 にする(1 回の書き込みで)。 */
   async function hostResetScores() {
@@ -820,35 +924,35 @@
     const st = room.state;
     if (!L.canThrow(st, by)) return;
     const roll = L.rollDice(Math.random);
-    const cp = st.match ? (room.players || {})[st.match.childUid] || {} : {};
-    const { state, result } = L.applyThrow(st, by, roll, room.settings, Date.now(), { childName: cp.name || '' });
-    if (!result) { await writeState(state); return; }
-    // 結果の書き込みと子の点数の更新を1回で(途中で親機が落ちても食い違わない)
-    const p = (room.players || {})[result.childUid] || {};
-    const d = result.deltas.child;
-    await backend.update(`rooms/${code}`, {
-      state,
-      [`players/${result.childUid}/points`]: (p.points ?? startPts(room.settings)) + d.points,
-      [`players/${result.childUid}/wins`]: (p.wins ?? 0) + d.wins,
-      [`players/${result.childUid}/losses`]: (p.losses ?? 0) + d.losses,
-      [`players/${result.childUid}/drinks`]: (p.drinks ?? 0) + d.drinks,
-    });
+    const players = room.players || {};
+    const names = {};
+    for (const uid of st.match ? st.match.uids : []) names[uid] = (players[uid] || {}).name || '';
+    const { state, settled } = L.applyThrow(st, by, roll, room.settings, Date.now(), { names });
+    if (!settled.length) { await writeState(state); return; }
+    // 結果の書き込みと、勝負が決まった子の点数の更新を1回で(途中で親機が落ちても食い違わない)
+    const upd = { state };
+    for (const row of settled) {
+      const p = players[row.childUid] || {};
+      const d = row.deltas.child;
+      upd[`players/${row.childUid}/points`] = (p.points ?? startPts(room.settings)) + d.points;
+      upd[`players/${row.childUid}/wins`] = (p.wins ?? 0) + d.wins;
+      upd[`players/${row.childUid}/losses`] = (p.losses ?? 0) + d.losses;
+      upd[`players/${row.childUid}/drinks`] = (p.drinks ?? 0) + d.drinks;
+    }
+    await backend.update(`rooms/${code}`, upd);
   }
   /** リスナーの「振る」要求を処理する。手番の子の要求だけ受け付け、それ以外は捨てる。 */
   async function processActions() {
     if (!room || !room.actions) return;
     for (const [uid, a] of Object.entries(room.actions)) {
       const st = room.state;
-      const isTurn = a && a.type === 'roll' && st.phase === 'child' && st.match && st.match.childUid === uid && L.canThrow(st, 'child');
+      const isTurn = a && a.type === 'roll' && L.canThrow(st, 'child', uid);
       await backend.remove(`rooms/${code}/actions/${uid}`);
       if (isTurn) await hostThrowAndSettle('child');
     }
   }
-  function firstInQueue() {
-    const players = room.players || {};
-    const q = Object.entries(room.queue || {}).filter(([uid]) => players[uid] && !players[uid].banned).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
-    return q.length ? q[0][0] : null;
-  }
+  /** 「対決スタート」で卓に着く人(列の先頭から、一度に対決する人数まで)。 */
+  function nextTable() { return queueOrder(room).slice(0, L.tableSize(room.settings)); }
 
   // ---------- 初期化 ----------
   async function main() {
@@ -908,7 +1012,7 @@
   document.addEventListener('keydown', () => sounds.unlock());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sounds.unlock(false); });
   renderMute();
-  $('start-match').addEventListener('click', () => { $('start-match').hidden = true; hostDo(() => { const uid = firstInQueue(); if (uid) return hostStartMatch(uid); }); });
+  $('start-match').addEventListener('click', () => { $('start-match').hidden = true; hostDo(() => hostStartMatch(nextTable())); });
   $('host-roll').addEventListener('click', () => { $('host-roll').hidden = true; hostDo(() => hostThrowAndSettle('parent')); });
   $('roll-for-child').addEventListener('click', () => { $('roll-for-child').hidden = true; hostDo(() => hostThrowAndSettle('child')); });
   $('next-match').addEventListener('click', () => hostDo(() => writeState(L.nextMatch(room.state))));
@@ -916,7 +1020,14 @@
     if (!confirm('全員の点数を持ち点に戻し、勝敗と飲んだ数も 0 にします。よろしいですか?(対戦の記録は残ります)')) return;
     hostDo(hostResetScores);
   });
-  $('rematch').addEventListener('click', () => hostDo(() => { const uid = room.state.match && room.state.match.childUid; if (uid) return hostStartMatch(uid); }));
+  $('rematch').addEventListener('click', () => hostDo(() => { // 同じ人(同じメンバー)ともう一回。ブロックした人は外す
+    const players = room.players || {};
+    return hostStartMatch(room.state.match ? room.state.match.uids.filter((u) => players[u] && !players[u].banned) : []);
+  }));
+  $('table-pick').addEventListener('click', (ev) => { // 一度に対決する人数を変える(次の「対決スタート」から)
+    const btn = ev.target.closest('[data-table]'); if (!btn || !code) return;
+    backend.update(`rooms/${code}/settings`, { table: L.tableSize({ table: Number(btn.dataset.table) }) }).catch((e) => alert('変更できませんでした: ' + SY.explainError(e)));
+  });
   $('listener-roll').addEventListener('click', () => listenerRoll().catch((e) => alert('振れませんでした: ' + e.message)));
   $('mute').addEventListener('click', () => {
     sounds.setMuted(!sounds.muted);
