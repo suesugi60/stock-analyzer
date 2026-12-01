@@ -71,8 +71,8 @@ const RouletteLogic = (() => {
 
   // ---------- リスナーから配信者への合図(数 1 つに詰める) ----------
   // いまの通信の決まりでは、リスナーが配信者へ送れるのは「数 1 つ」だけ。そこで「何回戦・何をする・いくら」を 1 つの数に詰める。
-  //   数 = (回戦 × 100 + 種類) × 10,000,000 + チップ数   種類: 0〜48 賭ける場所 / 90 賭けを全部取り消す / 91 おかわり
-  const OP = { CLEAR: 90, REBUY: 91 };
+  //   数 = (回戦 × 100 + 種類) × 10,000,000 + チップ数   種類: 0〜48 賭ける場所 / 90 賭けを全部取り消す / 91 おかわり / 92 持ち点を捨てる(チップ数 = 捨てる数)
+  const OP = { CLEAR: 90, REBUY: 91, DISCARD: 92 };
   const ROUND_MOD = 100000;
   const AMOUNT_MOD = 10000000;
   const MAX_AMOUNT = AMOUNT_MOD - 1;
@@ -83,7 +83,7 @@ const RouletteLogic = (() => {
     const rest = Math.floor(at / AMOUNT_MOD);
     const code = rest % 100;
     const round = Math.floor(rest / 100);
-    if (round >= ROUND_MOD || !(validSpot(code) || code === OP.CLEAR || code === OP.REBUY)) return null;
+    if (round >= ROUND_MOD || !(validSpot(code) || code === OP.CLEAR || code === OP.REBUY || code === OP.DISCARD)) return null;
     return { round, code, amount };
   }
 
@@ -97,7 +97,9 @@ const RouletteLogic = (() => {
     if (!isInt(id) || id < 1 || !validNumber(n)) return null;
     if (![ms, w0, wd, r0, bt].every((x) => typeof x === 'number' && Number.isFinite(x))) return null;
     if (ms < 200 || ms > 30000 || Math.abs(wd) > 36000 || Math.abs(w0) > 36000 || Math.abs(r0) > 36000 || bt < 0 || bt > 60) return null;
-    return { id, n, ms, w0, wd, r0, bt };
+    const spin = { id, n, ms, w0, wd, r0, bt };
+    if (typeof raw.at === 'number' && Number.isFinite(raw.at) && raw.at > 0) spin.at = raw.at; // 回し始めた時刻(途中から開いた人の続き再生用)
+    return spin;
   }
   /** 同期で届いた state を、必ず同じ形にそろえる(欠け・壊れ・いたずらに耐える)。 */
   function normalizeState(raw) {
@@ -166,6 +168,12 @@ const RouletteLogic = (() => {
     if (op.code === OP.REBUY) {
       if (!isBroke(st, uid)) return null;
       return { [`chips/${uid}`]: START_CHIPS, [`rebuys/${uid}`]: (st.rebuys[uid] || 0) + 1 };
+    }
+    if (op.code === OP.DISCARD) {
+      // 手元のチップから、自分で決めた数だけ捨てる(10 単位)。テーブルに置いた分には触らない
+      const a = op.amount;
+      if (st.phase === 'closed' || !isInt(a) || a < MIN_BET || a % MIN_BET !== 0 || a > chips) return null;
+      return { [`chips/${uid}`]: chips - a };
     }
     if (st.phase !== 'bet') return null;
     const mine = betsOf(st, uid);
@@ -256,14 +264,38 @@ const RouletteLogic = (() => {
    * 賭けを締め切って回す。出る数字・精算後のチップ・出目の記録までを 1 回の書き込みで決める
    * (途中で配信者の画面が落ちても、食い違わない)。賭けの受付中でなければ null。
    */
-  function spin(st, rng = Math.random) {
+  function spin(st, rng = Math.random, at = null) {
     if (st.phase !== 'bet') return null;
     const plan = planSpin(st.spin, rng);
     const res = settle(st.bets, plan.n);
     const chips = { ...st.chips };
     let house = st.house;
     for (const [uid, r] of Object.entries(res)) { chips[uid] = Math.min(MAX_CHIPS, chipsOf(st, uid) + r.payout); house += r.stake - r.payout; }
-    return { ...st, phase: 'done', spin: { id: st.round, ...plan }, chips, house, history: [plan.n, ...st.history].slice(0, MAX_HISTORY) };
+    const rec = { id: st.round, ...plan };
+    if (at !== null && at !== undefined) rec.at = at; // 回し始めた時刻(サーバーの時計)
+    return { ...st, phase: 'done', spin: rec, chips, house, history: [plan.n, ...st.history].slice(0, MAX_HISTORY) };
+  }
+  /**
+   * 途中から開いた人向け: いま(now)玉がまだ回っている最中なら、回り始めてからの経過ミリ秒。もう止まっている・分からないときは null。
+   * 時計が少しずれていても困らないよう、「止まる直前」と「大きく未来」は止まっているあつかいにする。
+   */
+  function spinElapsed(spinRec, now) {
+    if (!spinRec || typeof spinRec.at !== 'number' || typeof now !== 'number') return null;
+    const el = now - spinRec.at;
+    if (el < -5000 || el >= spinRec.ms - 400) return null;
+    return Math.max(0, el);
+  }
+  /**
+   * 結果が出た state から、回す直前の見た目(精算前のチップ・出目の記録)を作る。
+   * 玉が回っている最中に開いた人に、結果を先に見せないために使う(表示専用。書き込まない)。
+   */
+  function beforeSpin(st) {
+    if (st.phase !== 'done' || !st.spin) return st;
+    const res = settle(st.bets, st.spin.n);
+    const chips = { ...st.chips };
+    let house = st.house;
+    for (const [uid, r] of Object.entries(res)) { chips[uid] = Math.max(0, chipsOf(st, uid) - r.payout); house -= r.stake - r.payout; }
+    return { ...st, phase: 'bet', chips, house, history: st.history.slice(1) };
   }
   /** 次のゲームへ(テーブルの賭けを片づけて、受付を始める)。 */
   const nextRound = (st) => (st.phase === 'done' ? { ...st, phase: 'bet', round: st.round + 1, bets: {} } : st);
@@ -296,7 +328,7 @@ const RouletteLogic = (() => {
     START_CHIPS, MIN_BET, CHIP_VALUES, MAX_AMOUNT, MAX_HISTORY, SETTLE_MS, WHEEL, POCKET, RED, R_TRACK, R_REST, SPOT, SPOT_COUNT, OP,
     mod, colorOf, validSpot, spotWins, spotPays, spotLabel, describe, spotKey, parseKey, encodeOp, decodeOp,
     createState, normalizeState, serializeState, chipsOf, betsOf, stakeOf, isBroke, totals, applyOp, applyPatch, settle,
-    pocketAngle, numberAt, planSpin, pose, spin, nextRound, resetChips, close, results, members, ranking,
+    pocketAngle, numberAt, planSpin, pose, spin, spinElapsed, beforeSpin, nextRound, resetChips, close, results, members, ranking,
   };
 })();
 if (typeof module !== 'undefined') module.exports = RouletteLogic;

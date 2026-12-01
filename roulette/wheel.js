@@ -284,14 +284,15 @@ const RouletteWheel = (() => {
     function spin(spinRec, opts = {}) {
       stop();
       const rec = opts.quick ? { ...spinRec, ms: 320 } : spinRec;
+      const offset = opts.quick ? 0 : Math.max(0, Number(opts.offset) || 0); // 途中から開いた人は、その時点の続きから見る
       draw(null);
       wrap.classList.remove('done');
       wrap.classList.add('spinning');
       wrap.dataset.n = '';
-      sounds.whoosh();
+      if (offset < 400) sounds.whoosh();
       return new Promise((resolve) => {
-        const t0 = performance.now();
-        let lastPocket = Math.floor(rec.r0 / L.POCKET);
+        const t0 = performance.now() - offset;
+        let lastPocket = Math.floor(L.pose(rec, offset).rel / L.POCKET);
         let lastSound = 0;
         let raf = 0;
         let timer = 0;
@@ -328,9 +329,9 @@ const RouletteWheel = (() => {
           raf = requestAnimationFrame(frame);
         };
         current = { finish };
-        place(L.pose(rec, 0));
+        place(L.pose(rec, offset));
         raf = requestAnimationFrame(frame);
-        timer = setTimeout(finish, rec.ms + 500); // 裏のタブなどで描画が止まっていても必ず終わる
+        timer = setTimeout(finish, rec.ms - offset + 500); // 裏のタブなどで描画が止まっていても必ず終わる
       });
     }
 

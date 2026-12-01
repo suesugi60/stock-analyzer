@@ -229,6 +229,17 @@ h2::before { content: '♥ '; color: var(--hot); }
 @keyframes glow { to { box-shadow: var(--shadow), 0 0 0 6px rgba(255, 46, 136, .3); } }
 #screen-listener .wheel-area { margin-bottom: 12px; }
 #screen-listener #rebuy, #screen-listener #rejoin { margin-bottom: 14px; }
+.btn.discard { color: #b3476f; }
+#discard[hidden] ~ #discard-hint { display: none; }
+#discard-hint { margin: 8px 2px 0; }
+.discard-box { margin-top: 10px; padding: 12px; background: var(--soft); border: 2px solid var(--line); border-radius: 18px; }
+.discard-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; }
+.discard-row input { flex: 1; min-width: 0; font: inherit; font-weight: 900; font-size: 1.2rem; padding: 10px 14px; border-radius: 999px; border: 2px solid var(--line); background: #fff; color: var(--ink); outline: none; text-align: right; font-variant-numeric: tabular-nums; }
+.discard-row input:focus { border-color: var(--pink); box-shadow: 0 0 0 4px rgba(255, 92, 157, .2); }
+.discard-presets, .discard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.discard-presets .btn { flex: 1 1 0; padding: 7px 4px; }
+.discard-actions { margin-top: 10px; }
+.discard-actions .btn { flex: 1 1 auto; }
 #rebuy { animation: pulse-btn .7s ease-in-out infinite alternate; }
 @keyframes pulse-btn { to { box-shadow: 0 6px 0 var(--deep), 0 12px 22px rgba(255, 46, 136, .35), 0 0 0 8px rgba(255, 255, 255, .75), 0 0 0 14px rgba(255, 46, 136, .25); } }
 /* スマホ: 賭けている間は盤を小さくして、テーブルを広く見せる。回り始めたら盤を大きくする */

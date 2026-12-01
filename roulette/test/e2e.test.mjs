@@ -250,6 +250,235 @@ test('チップが足りない: 持っている以上は置けない。尽きた
   await context.close();
 });
 
+/** 「持ち点を捨てる」の欄を開く。 */
+const openDiscard = async (page) => { await page.click('#discard'); await page.locator('#discard-box').waitFor({ state: 'visible', ...T }); };
+const waitToast = (page, part) => page.waitForFunction((t) => { const el = document.querySelector('#toast'); return !el.hidden && el.textContent.includes(t); }, part, T);
+
+test('持ち点を捨てる: 何点捨てるかを自分で決められる(入力・100・半分・全部)。テーブルに置いた分は残る', async () => {
+  const { context, host, code, errors } = await createRoom({ n: 17 });
+  const a = await joinAs(context, code, 'みゆ');
+  const b = await joinAs(context, code, 'さくら');
+  await pick(a.page, 100); await tap(a.page, S.RED);
+  await waitTotal(host, S.RED, 100);
+  await waitChips(a.page, '900');
+  assert.equal(await a.page.locator('#discard-box').isHidden(), true);
+  // 自分で数を入れて捨てる
+  await openDiscard(a.page);
+  assert.equal(await a.page.locator('#discard-max').innerText(), '900');
+  await a.page.fill('#discard-amount', '300');
+  await a.page.click('#discard-ok'); // 確認は「はい」
+  await waitChips(a.page, '600');
+  await a.page.locator('#discard-box').waitFor({ state: 'hidden', ...T });
+  await waitToast(host, 'みゆ さんが 300 チップを捨てました');
+  await waitTotal(host, S.RED, 100); // テーブルに置いた分はそのまま
+  assert.equal(await a.page.locator('#my-table .chip.mine').innerText(), '100');
+  assert.equal(await chips(b.page), '1,000', 'ほかの人には影響しない');
+  assert.deepEqual(await rankRows(host), ['さくら=1,000', 'みゆ=700']);
+  // 「100」「半分」のボタンで数を入れる
+  await openDiscard(a.page);
+  await a.page.click('#discard-presets [data-d="100"]');
+  assert.equal(await a.page.inputValue('#discard-amount'), '100');
+  await a.page.click('#discard-presets [data-d="half"]');
+  assert.equal(await a.page.inputValue('#discard-amount'), '300');
+  await a.page.click('#discard-ok');
+  await waitChips(a.page, '300');
+  // 「全部」: 手元は 0 になるが、置いた分があるあいだは「おかわり」は出ない
+  await openDiscard(a.page);
+  assert.equal(await a.page.locator('#discard-presets [data-d="500"]').isDisabled(), true, '手元より大きい数のボタンは押せない');
+  await a.page.click('#discard-presets [data-d="all"]');
+  assert.equal(await a.page.inputValue('#discard-amount'), '300');
+  await a.page.click('#discard-ok');
+  await waitChips(a.page, '0');
+  assert.equal(await a.page.locator('#discard').isDisabled(), true, 'もう捨てるものが無い');
+  assert.equal(await a.page.locator('#rebuy').isHidden(), true);
+  // 置いた分もはずれると(17 は黒)、おかわりで 1,000 からやり直せる
+  await spin(host);
+  await a.page.locator('#rebuy').waitFor({ state: 'visible', ...T });
+  await a.page.click('#rebuy');
+  await waitChips(a.page, '1,000');
+  await host.waitForFunction(() => document.querySelector('#screen-host [data-ref="ranking"]').textContent.includes('おかわり×1'), null, T);
+  assert.equal(await host.locator('#screen-host [data-ref="house"]').innerText(), '配信者(ディーラー)の収支 +100', '捨てたチップは配信者の収支に入らない');
+  // 結果が出ているあいだも捨てられる
+  await openDiscard(a.page);
+  await a.page.fill('#discard-amount', '250');
+  await a.page.click('#discard-ok');
+  await waitChips(a.page, '750');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(a.errors, []);
+  assert.deepEqual(b.errors, []);
+  await context.close();
+});
+
+test('持ち点を捨てる: 使えない数は理由を出して受け付けない。「やめる」や確認の取り消しでは何も起きない。見ているだけの人にはボタンが出ない', async () => {
+  const { context, host, code } = await createRoom();
+  const page = await context.newPage();
+  await page.setViewportSize(PHONE);
+  let answer = false;
+  page.on('dialog', (d) => (answer ? d.accept() : d.dismiss()));
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto(`${url}/index.html?mock=1&quick=1&room=${code}`);
+  await visible(page, 'screen-join');
+  await page.click('#join-watch');
+  await visible(page, 'screen-listener');
+  assert.equal(await page.locator('#discard').isHidden(), true);
+  assert.equal(await page.locator('#discard-hint').isHidden(), true);
+  await page.click('#rejoin');
+  await page.fill('#join-name', 'みゆ');
+  await page.click('#join-enter');
+  await page.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await pick(page, 100); await tap(page, S.BLACK);
+  await waitTotal(host, S.BLACK, 100);
+  await openDiscard(page);
+  for (const [value, reason] of [['', '数字で入れてね'], ['5', '10 点から'], ['155', '10 点単位で入れてね(例: 150)'], ['910', '手元のチップ(900)より多くは捨てられません']]) {
+    await page.fill('#discard-amount', value);
+    await page.click('#discard-ok');
+    await waitToast(page, reason);
+    assert.equal(await chips(page), '900');
+  }
+  // 確認で「やめる」
+  await page.fill('#discard-amount', '200');
+  await page.click('#discard-ok');
+  await page.waitForTimeout(300);
+  assert.equal(await chips(page), '900');
+  // 欄の「やめる」で閉じる
+  await page.click('#discard-cancel');
+  await page.locator('#discard-box').waitFor({ state: 'hidden', ...T });
+  // Enter キーでも捨てられる
+  answer = true;
+  await openDiscard(page);
+  await page.fill('#discard-amount', '200');
+  await page.press('#discard-amount', 'Enter');
+  await waitChips(page, '700');
+  await waitTotal(host, S.BLACK, 100);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('途中参加: 賭けの受付中に入った人は、その回からすぐ賭けられて、当たればもらえる', async () => {
+  const { context, host, code, errors } = await createRoom({ n: 17 });
+  const a = await joinAs(context, code, 'みゆ');
+  await pick(a.page, 100); await tap(a.page, S.RED);
+  await waitTotal(host, S.RED, 100);
+  await spin(host);           // 1 ゲーム目が終わる
+  await host.click('#next');  // 2 ゲーム目の受付が始まり、みゆ が先に賭ける
+  await a.page.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await tap(a.page, S.BLACK);
+  await waitTotal(host, S.BLACK, 100);
+  // ここで あとから が入ってくる
+  const late = await joinAs(context, code, 'あとから');
+  assert.equal(await chips(late.page), '1,000');
+  await waitStatus(late.page, 'ベットしてね');
+  assert.ok((await late.page.locator('#screen-listener [data-ref="status"]').innerText()).includes('第2ゲーム'));
+  assert.equal(await late.page.locator('#screen-listener [data-ref="hist"] .disc').first().innerText(), '17', 'これまでの出目も見える');
+  await late.page.waitForFunction(() => !!document.querySelector('#my-table [data-spot="38"] .chip.all'), null, T); // 先に置かれたチップも見える
+  await host.waitForFunction(() => document.querySelectorAll('#ranking .member-row').length === 2, null, T);
+  await pick(late.page, 50); await tap(late.page, 17);
+  await waitTotal(host, 17, 50);
+  await spin(host);
+  await waitStatus(late.page, '当たり! +1,750'); // 17 に 50 → 36倍
+  await waitChips(late.page, '2,750');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(late.errors, []);
+  await context.close();
+});
+
+test('途中参加: 結果が出ているあいだに入った人は、次のゲームから賭けられる', async () => {
+  const { context, host, code } = await createRoom({ n: 17 });
+  const a = await joinAs(context, code, 'みゆ');
+  await tap(a.page, S.RED);
+  await waitTotal(host, S.RED, 10);
+  await spin(host);
+  const { page, errors } = await open(context, `index.html?mock=1&quick=1&room=${code}`, PHONE);
+  await visible(page, 'screen-join');
+  assert.ok((await page.locator('#screen-join .notice').innerText()).includes('途中からでも'));
+  await page.fill('#join-name', 'あとから');
+  await page.click('#join-enter');
+  await visible(page, 'screen-listener');
+  await waitStatus(page, '今回は賭けていません');
+  assert.ok((await page.locator('#my-sub').innerText()).includes('次のゲームから賭けられます'));
+  assert.equal(await chips(page), '1,000');
+  assert.equal(await page.locator('#betbar').isHidden(), true);
+  assert.equal(await page.locator('#screen-listener [data-ref="result"] .disc.big').innerText(), '17');
+  await host.click('#next');
+  await page.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await tap(page, 17);
+  await waitTotal(host, 17, 10);
+  await spin(host);
+  await waitStatus(page, '当たり! +350');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('途中参加: 玉が回っている最中に入っても、結果は先に見えず、みんなと同じタイミングで出る', async () => {
+  const context = await newContext();
+  const { page: host, errors } = await open(context, 'index.html?mock=1&n=32');
+  await host.click('#create-room');
+  await visible(host, 'screen-host');
+  const code = await host.locator('#screen-host [data-ref="code"]').innerText();
+  const { page: a } = await open(context, `index.html?mock=1&room=${code}`, PHONE);
+  await a.fill('#join-name', 'みゆ');
+  await a.click('#join-enter');
+  await a.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await pick(a, 100); await tap(a, 32);
+  await waitTotal(host, 32, 100);
+  await host.click('#spin');
+  await host.locator('#screen-host .wheel-wrap.spinning').waitFor({ state: 'visible', ...T });
+  await host.waitForTimeout(2500); // 回り始めて 2.5 秒
+  const { page: late, errors: lerr } = await open(context, `index.html?mock=1&room=${code}`, PHONE);
+  await late.fill('#join-name', 'あとから');
+  await late.click('#join-enter');
+  await visible(late, 'screen-listener');
+  await late.locator('#screen-listener .wheel-wrap.spinning').waitFor({ state: 'visible', ...T });
+  await waitStatus(late, 'ノーモアベット');
+  assert.equal(await late.locator('#screen-listener [data-ref="result"]').isHidden(), true, '結果を先に見せない');
+  assert.equal(await late.locator('#screen-listener [data-ref="hist"] .disc').count(), 0, '出目の記録にも、まだ出さない');
+  assert.deepEqual(await rankRows(late, 'screen-listener'), ['みゆ=1,000', 'あとから=1,000'], '順位も精算前のまま');
+  assert.equal(await late.locator('#discard').isDisabled(), true);
+  // 止まるのは、最初から見ている人とほぼ同時
+  const seen = (page, screen) => page.locator(`#${screen} [data-ref="result"] .disc.big`).waitFor({ state: 'visible', timeout: 15000 }).then(() => Date.now());
+  const [tHost, tLate] = await Promise.all([seen(host, 'screen-host'), seen(late, 'screen-listener')]);
+  assert.ok(Math.abs(tHost - tLate) < 1500, `止まる時刻のずれ ${tHost - tLate}ms`);
+  assert.equal(await late.locator('#screen-listener [data-ref="result"] .disc.big').innerText(), '32');
+  assert.deepEqual(await rankRows(late, 'screen-listener'), ['みゆ=4,500', 'あとから=1,000']);
+  await waitStatus(late, '今回は賭けていません');
+  // 次のゲームから、ふつうに賭けられる
+  await host.click('#next');
+  await late.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await pick(late, 50); await tap(late, S.RED);
+  await waitTotal(host, S.RED, 50);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(lerr, []);
+  await context.close();
+});
+
+test('途中参加: 回っている最中に再読み込みしても、続きから見られて、止まるまでチップは増えない', async () => {
+  const context = await newContext();
+  const { page: host } = await open(context, 'index.html?mock=1&n=32');
+  await host.click('#create-room');
+  await visible(host, 'screen-host');
+  const code = await host.locator('#screen-host [data-ref="code"]').innerText();
+  const { page: a, errors } = await open(context, `index.html?mock=1&room=${code}`, PHONE);
+  await a.fill('#join-name', 'みゆ');
+  await a.click('#join-enter');
+  await a.locator('#betbar').waitFor({ state: 'visible', ...T });
+  await pick(a, 100); await tap(a, 32);
+  await waitTotal(host, 32, 100);
+  await host.click('#spin');
+  await a.locator('#screen-listener .wheel-wrap.spinning').waitFor({ state: 'visible', ...T });
+  await a.waitForTimeout(1500);
+  await a.reload();
+  await visible(a, 'screen-listener');
+  await a.locator('#screen-listener .wheel-wrap.spinning').waitFor({ state: 'visible', ...T });
+  assert.equal(await chips(a), '900', '止まるまでチップは増えない');
+  await waitStatus(a, 'ノーモアベット');
+  await a.locator('#screen-listener [data-ref="result"] .disc.big').waitFor({ state: 'visible', timeout: 15000 });
+  await waitChips(a, '4,500');
+  await waitStatus(a, '当たり! +3,500');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test('演出: ふつうの速さで玉が転がり、止まるまで結果もチップも見せない。玉は出た数字のマスに収まる', async () => {
   const context = await newContext();
   const { page: host, errors } = await open(context, 'index.html?mock=1&n=32');
