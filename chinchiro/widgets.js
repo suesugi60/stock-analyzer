@@ -178,7 +178,9 @@ const ChinchiroWidgets = (() => {
     const pts = Number(total.points) || 0;
     if (mode !== 'drink') pay.push(`${host} 合計 ${pts > 0 ? '+' : pts === 0 ? '±' : ''}${pts}点`);
     if (mode !== 'points' && total.drinks) pay.push(`${host} が ${drinkLabel(s)} × ${Number(total.drinks)} 飲む`);
-    return { headline, why, pay: pay.join(' ・ '), kind: wins > losses ? 'parent' : losses > wins ? 'child' : 'draw' };
+    // 全体の勝ち負け(声と親の勝ちポーズ用): 勝ち数が同じなら、動いた点で決める(1勝1敗でも点が減っていれば挑戦者側の勝ち)
+    const kind = wins > losses ? 'parent' : losses > wins ? 'child' : pts > 0 ? 'parent' : pts < 0 ? 'child' : 'draw';
+    return { headline, why, pay: pay.join(' ・ '), kind };
   }
 
   /** 0 以上の整数だけ通す(壊れた値は 0)。 */

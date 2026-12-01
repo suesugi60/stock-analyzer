@@ -2000,3 +2000,47 @@ test('代わりに振る: 番の人の接続が切れているときは、20秒�
   assert.equal((await readRoom(host, code)).state.result.winner, 'parent');
   await context.close();
 });
+
+test('複数人: 「代わりに振る」が重なっても、次の人の投げにはならない', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { table: '2' }, '&proxy=300');
+  const [ua, ub] = [await uidOf(kids[0].page), await uidOf(kids[1].page)];
+  await fixDice(host, diceSeq([5, 5, 2], [4, 4, 4], [3, 3, 1])); // 親 2の目 → うさ 4ゾロ(ここで うさ は終わり、たろ の番)
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await host.locator('#roll-for-child').waitFor({ state: 'visible', ...T });
+  await host.evaluate(() => { const b = document.getElementById('roll-for-child'); b.click(); b.click(); }); // うさ の番に2回押された
+  await host.waitForTimeout(800);
+  const room = await readRoom(host, code);
+  assert.equal(room.state.lastThrow.uid, ua, '投げたのは うさ だけ');
+  assert.equal(room.state.match.kids[ub].throws, undefined, 'たろ はまだ振っていない');
+  assert.equal(room.state.match.turn, 1);
+  assert.equal(room.state.phase, 'child');
+  assert.equal(room.players[ub].points, undefined, 'たろ の点数は動いていない');
+  await context.close();
+});
+
+test('複数人: 番が来る前に書かれた「振る」要求は、前の人の投げのあとに勝手に使われない', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { table: '2' });
+  const [a, b] = kids.map((k) => k.page);
+  const [ua, ub] = [await uidOf(a), await uidOf(b)];
+  await fixDice(host, diceSeq([5, 5, 2], [4, 4, 4], [3, 3, 1]));
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await b.evaluate(([c, first, second]) => { // 2人ぶんの要求が同時に届いた(たろ は自分の番の前に書いた)
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    db.rooms[c].actions = { [first]: { type: 'roll', at: Date.now() }, [second]: { type: 'roll', at: Date.now() } };
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+    new BroadcastChannel('chinchiro-mock').postMessage({ type: 'change', tree: db });
+  }, [code, ua, ub]);
+  await b.locator('#listener-roll').waitFor({ state: 'visible', ...T }); // うさ の投げが済んで、たろ の番
+  await host.waitForTimeout(600);
+  const room = await readRoom(host, code);
+  assert.equal(room.state.match.kids[ua].throws.length, 1);
+  assert.equal(room.state.match.kids[ub].throws, undefined, 'たろ の投げは、たろ が押すまで始まらない');
+  assert.equal(room.state.lastThrow.uid, ua);
+  assert.equal(room.actions, undefined, '残った要求は捨てる');
+  await context.close();
+});

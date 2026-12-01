@@ -144,7 +144,7 @@ test('multiSummary: 配信者から見て何勝何敗か、合計で何点動い
   assert.equal(r.headline, 'おやま 1勝1敗1分け');
   assert.equal(r.why, '親の役: 5の目(×1)');
   assert.equal(r.pay, 'おやま 合計 -10点 ・ おやま が 1口 × 3 飲む');
-  assert.equal(r.kind, 'draw');
+  assert.equal(r.kind, 'child', '勝ち数が同じなら、動いた点で決める(点が減ったので挑戦者側の勝ち)');
   // 全勝
   r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[1], rows[1]], deltas: { parent: D(40, 0, 2, 0) } }, 'おやま', { mode: 'points', unit: 10 });
   assert.equal(r.headline, 'おやま の全勝!'); assert.equal(r.pay, 'おやま 合計 +40点'); assert.equal(r.kind, 'parent');
@@ -157,7 +157,7 @@ test('multiSummary: 配信者から見て何勝何敗か、合計で何点動い
   assert.equal(r.kind, 'child');
   // 全員引き分け・合計 0
   r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[2], rows[2]], deltas: { parent: D(0, 0, 0, 0) } }, 'おやま', { mode: 'points', unit: 10 });
-  assert.equal(r.headline, '全員 引き分け!'); assert.equal(r.pay, 'おやま 合計 ±0点');
+  assert.equal(r.headline, '全員 引き分け!'); assert.equal(r.pay, 'おやま 合計 ±0点'); assert.equal(r.kind, 'draw');
   // 飲みだけ: 親が飲まないなら支払いの行は空
   r = W.multiSummary({ multi: true, parentHand: ph, rows: [rows[1], rows[1]], deltas: { parent: D(0, 0, 2, 0) } }, 'おやま', { mode: 'drink', drinkUnit: 'sip' });
   assert.equal(r.pay, '');

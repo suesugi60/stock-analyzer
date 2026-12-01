@@ -835,6 +835,8 @@
     playedSeq = seq;
     const settings = room.settings || {};
     const m = st.match;
+    // 始まったばかりの対戦(まだ誰も振っていない)に残っている投げは、前の対戦のもの。間の更新を取りこぼした端末でも再生しない
+    if (m && st.phase === 'parent' && m.round === 1 && m.parent.throws.length === 0) return false;
     const uid = lt.by === 'child' && m ? (lt.uid && m.uids.includes(lt.uid) ? lt.uid : m.uids[0]) : null; // 振った子
     const thrower = lt.by === 'parent'
       ? { name: settings.hostName || '配信者', char: settings.hostChar, color: '#ff4d4d' }
@@ -920,9 +922,14 @@
     }
     await backend.update(`rooms/${code}`, upd);
   }
-  async function hostThrowAndSettle(by) {
+  /**
+   * 1投して結果を書く。uid: 子の投げなら「誰の投げか」。番の人が変わっていたら何もしない(次の人の投げにしない)。
+   * atSeq: 押したときの state.seq。その後に場面が進んでいたら何もしない(「代わりに振る」と本人の「振る」が重なったとき用)。
+   */
+  async function hostThrowAndSettle(by, uid, atSeq) {
     const st = room.state;
-    if (!L.canThrow(st, by)) return;
+    if (!L.canThrow(st, by, by === 'child' ? uid : undefined)) return;
+    if (atSeq !== undefined && st.seq !== atSeq) return;
     const roll = L.rollDice(Math.random);
     const players = room.players || {};
     const names = {};
@@ -941,14 +948,19 @@
     }
     await backend.update(`rooms/${code}`, upd);
   }
-  /** リスナーの「振る」要求を処理する。手番の子の要求だけ受け付け、それ以外は捨てる。 */
+  /**
+   * リスナーの「振る」要求を処理する。手番の子の要求だけ受け付け、それ以外は捨てる。
+   * 1回に進めるのは1投だけ: 投げたあとに残っている要求は、その人の番が来る前に書かれたものなので捨てる
+   * (続けて処理すると、前の人の演出が終わる前に次の人の投げが始まってしまう)。
+   */
   async function processActions() {
     if (!room || !room.actions) return;
+    let threw = false;
     for (const [uid, a] of Object.entries(room.actions)) {
       const st = room.state;
-      const isTurn = a && a.type === 'roll' && L.canThrow(st, 'child', uid);
+      const isTurn = !threw && a && a.type === 'roll' && L.canThrow(st, 'child', uid);
       await backend.remove(`rooms/${code}/actions/${uid}`);
-      if (isTurn) await hostThrowAndSettle('child');
+      if (isTurn) { await hostThrowAndSettle('child', uid); threw = true; }
     }
   }
   /** 「対決スタート」で卓に着く人(列の先頭から、一度に対決する人数まで)。 */
@@ -1014,7 +1026,12 @@
   renderMute();
   $('start-match').addEventListener('click', () => { $('start-match').hidden = true; hostDo(() => hostStartMatch(nextTable())); });
   $('host-roll').addEventListener('click', () => { $('host-roll').hidden = true; hostDo(() => hostThrowAndSettle('parent')); });
-  $('roll-for-child').addEventListener('click', () => { $('roll-for-child').hidden = true; hostDo(() => hostThrowAndSettle('child')); });
+  $('roll-for-child').addEventListener('click', () => { // 押した時点の「番の人」と場面を覚えておき、その人のその投げにだけ使う
+    $('roll-for-child').hidden = true;
+    const uid = room ? L.currentChild(room.state) : null;
+    const atSeq = room ? room.state.seq : undefined;
+    if (uid) hostDo(() => hostThrowAndSettle('child', uid, atSeq));
+  });
   $('next-match').addEventListener('click', () => hostDo(() => writeState(L.nextMatch(room.state))));
   $('reset-scores').addEventListener('click', () => {
     if (!confirm('全員の点数を持ち点に戻し、勝敗と飲んだ数も 0 にします。よろしいですか?(対戦の記録は残ります)')) return;
