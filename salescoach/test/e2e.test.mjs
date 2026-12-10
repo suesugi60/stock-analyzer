@@ -408,6 +408,28 @@ test('設定で不動産にするとラベルが契約・決済に変わり、�
   await page.waitForURL(url('/'));
 });
 
+test('設定で「その他」にすると2段階目の契約は自動で外れ、名前のない項目が画面に出ない', async () => {
+  const { page } = member;
+  await page.goto(url('/settings'));
+  await page.selectOption('select[name=industry]', 'other');
+  await page.click('form[action="/settings"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.isChecked('input[name=use_close2]'), false);
+  await page.goto(url('/'));
+  await page.waitForSelector('.headline');
+  assert.equal(await page.locator('.kpi-card[data-key=close2]').count(), 0);
+  await page.goto(url('/customers/new'));
+  assert.equal(await page.getByText('日', { exact: true }).count(), 0);
+  // 不動産に戻し、2段階目(決済)も使う
+  await page.goto(url('/settings'));
+  await page.selectOption('select[name=industry]', 'realestate');
+  await page.check('input[name=use_close2]');
+  await page.click('form[action="/settings"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.isChecked('input[name=use_close2]'), true);
+  assert.equal(await page.inputValue('input[name=label_close2]'), '決済');
+});
+
 // ---------- ダッシュボード ----------
 
 test('ダッシュボードに残り・今やる順・アドバイス・やることが出る', async () => {

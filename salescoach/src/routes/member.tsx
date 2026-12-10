@@ -328,7 +328,8 @@ memberRoutes.post('/settings', async (c) => {
   for (const k of KPI_KEYS) hints[k] = f.text(`hint_${k}`);
   c.get('users').updateUser(user.id, {
     name, industry, labels_json: JSON.stringify(labels), hints_json: JSON.stringify(hints),
-    use_close2: industry === 'other' && !f.has('use_close2') ? 0 : f.flag('use_close2'),
+    // 2段階目は名前があるときだけ使える(「その他」に変えた直後は名前が空なので自動で外れる)
+    use_close2: f.flag('use_close2') && labels.close2 ? 1 : 0,
   });
   return redirect(c, '/settings', industry !== user.industry ? '保存しました。業種に合わせてステージの名前を初期値に戻しました。' : '保存しました。');
 });

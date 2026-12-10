@@ -185,5 +185,6 @@ Playwright が入っていなければ `npm install --no-save playwright && npx 
 ## 注意(このリポジトリの同期について)
 
 `publish_public.sh` は Dropbox 側の元フォルダからこのリポジトリへ `rsync --delete` で同期します。
-GitHub 側にだけ `salescoach/` があると次の同期で消えるので、元フォルダにも `salescoach/` をコピーしておいてください
-(`node_modules/` と `.wrangler/` はコピー不要)。
+`salescoach/` は bingo などと同じく同期の対象から外してある(`--exclude '/salescoach/'`)ので、
+GitHub 側で直して構いません。元フォルダにコピーする必要はありません。
+もし `publish_public.sh` を作り直すときは、この exclude を落とさないでください(落とすと次の同期で `salescoach/` が消えます)。
