@@ -23,6 +23,7 @@ const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch:
 async function newPage(contextHolder) {
   const ctx = await browser.newContext(PHONE);
   const page = await ctx.newPage();
+  page.setDefaultTimeout(10000);
   page.on('pageerror', (e) => { throw e; });
   contextHolder.ctx = ctx;
   contextHolder.page = page;
@@ -308,6 +309,101 @@ test('他人の見込み客は URL を直打ちしても 404', async () => {
   const quick = await postForm(other, `/customers/${customerId}/quick`, { action: 'meeting' });
   assert.equal(quick.status, 404);
   await other.ctx.close();
+});
+
+// ---------- 活動・やること・目標・設定 ----------
+
+test('活動を2件記録すると月の件数が2になり、削除できる', async () => {
+  const { page } = member;
+  await page.goto(url('/activities'));
+  await page.fill('input[name=date]', '2026-12-02');
+  await page.fill('input[name=label]', '飲み会');
+  await page.fill('input[name=note]', '紹介者Aと');
+  await page.click('form[action="/activities"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  await page.fill('input[name=date]', '2026-12-04');
+  await page.fill('input[name=label]', '交流会');
+  await page.click('form[action="/activities"] button[type=submit]');
+  await page.waitForSelector('text=2件');
+  // 前月には出ない
+  await page.goto(url('/activities?month=2026-11'));
+  await page.waitForSelector('text=0件');
+  await page.goto(url('/activities'));
+  await clickConfirm(page, '.list li:first-child form button');
+  await page.waitForSelector('text=1件');
+});
+
+test('やることを追加して完了にできる', async () => {
+  const { page } = member;
+  await page.goto(url('/tasks'));
+  await page.fill('input[name=title]', 'ターゲット5人にアポ打診');
+  await page.fill('input[name=due_date]', '2026-12-05');
+  await page.click('form[action="/tasks"] button[type=submit]');
+  await page.waitForSelector('text=期限切れ');
+  await page.fill('input[name=title]', '紹介者に連絡');
+  await page.click('form[action="/tasks"] button[type=submit]');
+  await page.waitForSelector('text=未完了 2件');
+  await page.click('.list li:first-child form[action$="/toggle"] button');
+  await page.waitForSelector('text=未完了 1件');
+  await page.waitForSelector('text=完了 1件');
+});
+
+test('目標を保存して再表示でき、前月コピーもできる', async () => {
+  const { page } = member;
+  await page.goto(url('/targets?month=2026-12'));
+  await page.fill('input[name=t_activity]', '8');
+  await page.fill('input[name=t_list]', '40');
+  await page.fill('input[name=t_target]', '15');
+  await page.fill('input[name=t_approach]', '9');
+  await page.fill('input[name=t_meeting]', '5');
+  await page.fill('input[name=t_close]', '3');
+  await page.click('form[action="/targets"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=t_list]'), '40');
+  await page.goto(url('/targets?month=2027-01'));
+  assert.equal(await page.inputValue('input[name=t_list]'), '');
+  await page.click('form[action="/targets/copy"] button');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=t_list]'), '40');
+  assert.equal(await page.inputValue('input[name=t_close]'), '3');
+});
+
+test('設定で不動産にするとラベルが契約・決済に変わり、パスワードも変えられる', async () => {
+  const { page } = member;
+  await page.goto(url('/settings'));
+  await page.selectOption('select[name=industry]', 'realestate');
+  await page.click('form[action="/settings"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=label_close]'), '契約');
+  assert.equal(await page.inputValue('input[name=label_close2]'), '決済');
+  await page.goto(url('/customers/new'));
+  await page.waitForSelector('text=契約日');
+  // 名前だけ変える(業種は同じなのでラベルは保たれる)
+  await page.goto(url('/settings'));
+  await page.fill('input[name=label_approach]', 'AP');
+  await page.click('form[action="/settings"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=label_approach]'), 'AP');
+  assert.equal(await page.inputValue('input[name=label_close]'), '契約');
+  // パスワード変更
+  await page.fill('input[name=current]', 'wrong');
+  await page.fill('input[name=password]', 'member-pass-2');
+  await page.fill('input[name=confirm]', 'member-pass-2');
+  await page.click('form[action="/settings/password"] button[type=submit]');
+  await page.waitForSelector('.error');
+  await page.fill('input[name=current]', MEMBER.password);
+  await page.fill('input[name=password]', 'member-pass-2');
+  await page.fill('input[name=confirm]', 'member-pass-2');
+  await page.click('form[action="/settings/password"] button[type=submit]');
+  await page.waitForSelector('.flash');
+  MEMBER.password = 'member-pass-2';
+  // 新しいパスワードで入り直せる
+  await page.click('form[action="/logout"] button');
+  await page.waitForURL(/\/login$/);
+  await page.fill('input[name=email]', MEMBER.email);
+  await page.fill('input[name=password]', MEMBER.password);
+  await page.click('button[type=submit]');
+  await page.waitForURL(url('/'));
 });
 
 test('ログに例外が出ていない', () => {

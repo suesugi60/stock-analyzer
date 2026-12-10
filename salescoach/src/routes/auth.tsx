@@ -12,7 +12,7 @@ export const authRoutes = new Hono<AppEnv>();
 const LOCK_MESSAGE = 'ログインに続けて失敗したため、しばらく待ってから(約5分後に)もう一度お試しください。';
 
 // パスワードの形式を確かめる。問題なければ null、あれば文言
-function passwordProblem(password: string, confirm: string): string | null {
+export function passwordProblem(password: string, confirm: string): string | null {
   if (password.length < PASSWORD_MIN) return `パスワードは${PASSWORD_MIN}文字以上にしてください。`;
   if (password !== confirm) return 'パスワード(確認)が一致しません。';
   return null;
