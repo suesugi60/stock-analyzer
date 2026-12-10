@@ -6,8 +6,9 @@ import { addMonths, monthOf } from '../dates.ts';
 import { INDUSTRIES, KPI_KEYS, defaultLabels, hintsOf, labelsOf, stageOf } from '../labels.ts';
 import type { Customer, Hints, Industry, KpiKey, Labels, NewCustomer, Stage, User } from '../types.ts';
 import { clock, formOf, idParam, redirect, type Ctx, type Form } from '../web.ts';
+import { computeKpi, type Kpi } from '../kpi.ts';
 import { CustomerDetailPage, CustomerList, CustomerNewPage, type CustomerValues } from '../views/customers.tsx';
-import { Layout } from '../views/layout.tsx';
+import { DashboardPage } from '../views/dashboard.tsx';
 import { ActivitiesPage, SettingsPage, TargetsPage, TasksPage } from '../views/member.tsx';
 import { login, passwordProblem } from './auth.tsx';
 
@@ -70,15 +71,24 @@ function ownCustomer(c: Ctx): Customer | null {
   return c.get('data').customerById(c.get('user')!.id, id);
 }
 
-// ---------- ダッシュボード(Task 11 で置き換える) ----------
+// ---------- ダッシュボード ----------
+
+// その人の、その月の集計(コンサルの詳細画面からも使う)
+export function kpiFor(c: Ctx, user: User, month: string, today: string): Kpi {
+  const data = c.get('data');
+  const { labels, useClose2 } = settingsOf(user);
+  return computeKpi({
+    month, today, customers: data.allCustomers(user.id), activities: data.allActivities(user.id),
+    targets: data.targetsFor(user.id, month), labels, hints: hintsOf(user), useClose2,
+  });
+}
 
 memberRoutes.get('/', (c) => {
   const user = c.get('user')!;
-  return c.html(
-    <Layout title="ダッシュボード" user={user} flash={c.get('flash')} path="/">
-      <p class="muted">準備中</p>
-    </Layout>,
-  );
+  const { today } = clock(c);
+  const month = monthParam(c, today);
+  const kpi = kpiFor(c, user, month, today);
+  return c.html(<DashboardPage user={user} flash={c.get('flash')} kpi={kpi} tasks={c.get('data').openTasks(user.id)} today={today} approachLabel={labelsOf(user).approach} />);
 });
 
 // ---------- 見込み客 ----------

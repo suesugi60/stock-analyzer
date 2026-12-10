@@ -406,6 +406,31 @@ test('設定で不動産にするとラベルが契約・決済に変わり、�
   await page.waitForURL(url('/'));
 });
 
+// ---------- ダッシュボード ----------
+
+test('ダッシュボードに残り・今やる順・アドバイス・やることが出る', async () => {
+  const { page } = member;
+  await page.goto(url('/'));
+  await page.waitForSelector('.headline');
+  // 活動 1/8、リスト 2/40、ターゲット 1/15、AP 実施1/9、商談 0/5、契約 0/3
+  assert.match(await page.textContent('.headline'), /^【最優先】活動/);
+  const text = async (sel) => (await page.textContent(sel)).trim();
+  assert.equal(await text('.kpi-card[data-key=list] .v.gap'), '-38');
+  assert.equal(await text('.kpi-card[data-key=list] .order'), '2');
+  assert.equal(await text('.kpi-card[data-key=target] .v.gap'), '-14');
+  assert.equal(await text('.kpi-card[data-key=approach] .v.actual'), '実施1、予定0');
+  assert.equal(await text('.kpi-card[data-key=approach] .v.gap'), '-8');
+  assert.equal(await text('.kpi-card[data-key=meeting] .v.rate'), '0%');
+  assert.ok((await page.locator('.kpi-card.red').count()) >= 1);
+  await page.waitForSelector('text=経過 10日');
+  await page.waitForSelector('text=紹介者に連絡');
+  // 月を前に送る
+  await page.click('.monthnav a:first-child');
+  await page.waitForSelector('text=2026年11月');
+  assert.match(page.url(), /month=2026-11/);
+  assert.equal(await text('.kpi-card[data-key=list] .v.actual'), '0');
+});
+
 test('ログに例外が出ていない', () => {
   assert.doesNotMatch(server.log(), /Uncaught|\[ERROR\]/);
 });
