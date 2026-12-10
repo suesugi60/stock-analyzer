@@ -1,21 +1,50 @@
-// コンサルの画面。
+// コンサルの画面(一覧と招待)。
+import { dateOfIso, formatDateJa, formatDateTimeJa } from '../dates.ts';
+import type { Kpi, KpiRow } from '../kpi.ts';
 import type { Invite, User } from '../types.ts';
-import { ErrorBox, Field, Layout } from './layout.tsx';
+import { ErrorBox, Field, Layout, MonthNav } from './layout.tsx';
 
-export function MembersPage({ user, flash, members }: { user: User; flash: string | null; members: User[] }) {
+export type MemberRow = {
+  member: User;
+  kpi: Kpi;
+  lag: number;
+  first: KpiRow | null;
+  lastUpdate: string | null;
+  lastReview: string | null;
+  openTasks: number;
+};
+
+export function MembersPage({ user, flash, rows, month }: { user: User; flash: string | null; rows: MemberRow[]; month: string }) {
   return (
     <Layout title="営業マン一覧" user={user} flash={flash} path="/admin">
-      {members.length === 0 && <p class="muted">まだ営業マンがいません。<a href="/admin/invites">招待</a>から招待リンクを作ってください。</p>}
-      <ul class="list">
-        {members.map((m) => (
-          <li>
-            <a class="main" href={`/admin/members/${m.id}`}>
-              <div class="title">{m.name}{m.disabled ? <span class="tag"> 利用停止中</span> : null}</div>
-              <div class="sub"><span>{m.email}</span></div>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <MonthNav month={month} base="/admin" />
+      {rows.length === 0 && <p class="muted">まだ営業マンがいません。<a href="/admin/invites">招待</a>から招待リンクを作ってください。</p>}
+      <p class="small muted">遅れ = 今やる順1の項目の「今日の目安 − 10段階」。大きいほど遅れています。遅れの大きい人が上。</p>
+      <div class="table-wrap">
+        <table class="table members">
+          <thead>
+            <tr><th>名前</th><th class="num">遅れ</th><th>今月の状況</th><th class="num">未完了</th><th>最終更新</th><th>最終確認</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr data-member={String(r.member.id)}>
+                <td>
+                  <a href={`/admin/members/${r.member.id}`}>{r.member.name}</a>
+                  {r.member.disabled ? <span class="tag"> 利用停止中</span> : null}
+                </td>
+                <td class="num"><span class={`lag ${r.lag > 0 ? 'bad' : 'ok'}`}>{r.lag}</span></td>
+                <td>
+                  {r.first ? <>{r.first.label} 残り{-r.first.gap}件 <span class="muted small">({r.first.actualText}/{r.first.target})</span></>
+                    : r.kpi.rows.some((x) => x.target > 0) ? '達成' : <span class="muted">目標なし</span>}
+                </td>
+                <td class="num">{r.openTasks}</td>
+                <td>{r.lastUpdate ? formatDateTimeJa(r.lastUpdate) : <span class="muted">なし</span>}</td>
+                <td>{r.lastReview ? formatDateJa(dateOfIso(r.lastReview)) : <span class="warn">未確認</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Layout>
   );
 }

@@ -225,6 +225,7 @@ table.table td.num, table.table th.num { text-align: right; white-space: nowrap;
 .lag { font-weight: 700; }
 .lag.bad { color: var(--red); }
 .lag.ok { color: var(--green); }
+.warn { color: var(--red); font-weight: 600; }
 
 pre.csv { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: .5rem; overflow-x: auto; font-size: .8rem; }
 .pager { display: flex; justify-content: space-between; margin-top: .75rem; }

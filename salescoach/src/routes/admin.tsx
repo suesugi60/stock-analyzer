@@ -2,15 +2,115 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../app.tsx';
 import { INVITE_DAYS, randomToken, sha256Hex } from '../auth.ts';
-import type { Role } from '../types.ts';
-import { clock, formOf, idParam, isEmail, originOf, redirect } from '../web.ts';
-import { InvitesPage, MembersPage } from '../views/admin.tsx';
+import { customersToCsv } from '../csv.ts';
+import { labelsOf } from '../labels.ts';
+import { computeSummary, lagOf } from '../summary.ts';
+import type { Role, User } from '../types.ts';
+import { clock, formOf, idParam, isEmail, originOf, redirect, type Ctx } from '../web.ts';
+import { InvitesPage, MembersPage, type MemberRow } from '../views/admin.tsx';
+import { MemberDetailPage } from '../views/admin-member.tsx';
+import { kpiFor, monthParam } from './member.tsx';
 
 export const adminRoutes = new Hono<AppEnv>();
 
+// --- 営業マン一覧 ---
+
 adminRoutes.get('/', (c) => {
-  return c.html(<MembersPage user={c.get('user')!} flash={c.get('flash')} members={c.get('users').listMembers()} />);
+  const { today } = clock(c);
+  const month = monthParam(c, today);
+  const data = c.get('data');
+  const rows: MemberRow[] = c.get('users').listMembers().map((member) => {
+    const kpi = kpiFor(c, member, month, today);
+    return {
+      member, kpi, lag: lagOf(kpi), first: kpi.rows.find((r) => r.order === 1) ?? null,
+      lastUpdate: data.lastCustomerUpdate(member.id), lastReview: data.lastReview(member.id), openTasks: data.openTasks(member.id).length,
+    };
+  });
+  rows.sort((a, b) => (b.lag - a.lag) || (a.lastUpdate ?? '').localeCompare(b.lastUpdate ?? ''));
+  return c.html(<MembersPage user={c.get('user')!} flash={c.get('flash')} rows={rows} month={month} />);
 });
+
+// --- 営業マンの詳細 ---
+
+function memberOf(c: Ctx): User | null {
+  const id = idParam(c);
+  if (!id) return null;
+  const u = c.get('users').userById(id);
+  return u && u.role === 'member' ? u : null;
+}
+
+function renderMember(c: Ctx, member: User, extra: { resetLink?: string | null; flash?: string | null } = {}) {
+  const { now, today } = clock(c);
+  const data = c.get('data');
+  const month = monthParam(c, today);
+  const kpi = kpiFor(c, member, month, today);
+  const customers = data.allCustomers(member.id);
+  const tasks = data.listTasks(member.id);
+  const lastReview = data.lastReview(member.id);
+  const useClose2 = Boolean(member.use_close2);
+  const summary = computeSummary({
+    customers, activities: data.allActivities(member.id), tasks, since: lastReview, now, today, useClose2, kpi, lastLogin: member.last_login_at,
+  });
+  return c.html(<MemberDetailPage user={c.get('user')!} flash={extra.flash ?? c.get('flash')} member={member} kpi={kpi} summary={summary} tasks={tasks}
+    customers={customers} labels={labelsOf(member)} useClose2={useClose2} today={today} lastReview={lastReview} resetLink={extra.resetLink} />);
+}
+
+adminRoutes.get('/members/:id', (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  return renderMember(c, member);
+});
+
+adminRoutes.post('/members/:id/reviewed', (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  c.get('data').addReview(c.get('user')!.id, member.id, clock(c).nowIso);
+  return redirect(c, `/admin/members/${member.id}`, '確認済みにしました。次回の要約はここからの変化になります。');
+});
+
+adminRoutes.post('/members/:id/disable', async (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  const f = await formOf(c);
+  const disabled = f.str('disabled') === '1';
+  const users = c.get('users');
+  users.updateUser(member.id, { disabled: disabled ? 1 : 0 });
+  if (disabled) users.deleteSessionsOf(member.id);
+  return redirect(c, `/admin/members/${member.id}`, disabled ? '利用停止にしました。本人はログインできなくなります。' : '利用停止を解除しました。');
+});
+
+adminRoutes.post('/members/:id/reset', async (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  const { now, nowIso } = clock(c);
+  const token = randomToken();
+  c.get('users').createInvite({
+    tokenHash: await sha256Hex(token), email: member.email, name: member.name, role: member.role, userId: member.id, createdBy: c.get('user')!.id,
+    expiresAt: new Date(now.getTime() + INVITE_DAYS * 86400000).toISOString(),
+  }, nowIso);
+  return renderMember(c, member, { resetLink: `${originOf(c)}/invite/${token}`, flash: null });
+});
+
+adminRoutes.get('/members/:id/export.csv', (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  return csvResponse(c, member);
+});
+
+// その人の見込み客を CSV で返す(営業マン本人の書き出しからも使う)
+export function csvResponse(c: Ctx, owner: User): Response {
+  const body = customersToCsv(c.get('data').allCustomers(owner.id), labelsOf(owner), Boolean(owner.use_close2));
+  const filename = `見込み客_${owner.name}_${clock(c).today}.csv`;
+  return new Response(body, {
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="customers.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+// --- 招待 ---
 
 adminRoutes.get('/invites', (c) => {
   return c.html(<InvitesPage user={c.get('user')!} flash={c.get('flash')} invites={c.get('users').listOpenInvites(clock(c).nowIso)} />);

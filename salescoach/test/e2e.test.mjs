@@ -431,6 +431,106 @@ test('ダッシュボードに残り・今やる順・アドバイス・やる�
   assert.equal(await text('.kpi-card[data-key=list] .v.actual'), '0');
 });
 
+// ---------- コンサル画面 ----------
+
+let memberId;
+
+test('営業マン一覧に達成状況と遅れが出る', async () => {
+  const { page } = consultant;
+  await page.goto(url('/admin'));
+  const link = await page.waitForSelector(`.members a[href^="/admin/members/"]:has-text("${MEMBER.name}")`);
+  memberId = Number((await link.getAttribute('href')).match(/(\d+)$/)[1]);
+  // 今やる順1は活動(1/8 → 1/10)、目安 3 → 遅れ 2
+  const row = page.locator(`.members tr[data-member="${memberId}"]`);
+  assert.equal((await row.locator('.lag').textContent()).trim(), '2');
+  assert.match(await row.textContent(), /活動/);
+  assert.match(await row.textContent(), /未確認/);
+});
+
+test('営業マンの詳細に要約とダッシュボードが出て、「確認済み」で最終確認が今日になる', async () => {
+  const { page } = consultant;
+  await page.goto(url(`/admin/members/${memberId}`));
+  await page.waitForSelector('.summary');
+  const summary = await page.textContent('.summary');
+  assert.match(summary, /テスト 太郎/);
+  assert.match(summary, /年なし/);
+  assert.match(summary, /止まっている見込み客はいません/);
+  await page.waitForSelector('.headline');
+  assert.equal((await page.textContent('.kpi-card[data-key=list] .v.gap')).trim(), '-38');
+  await page.waitForSelector('.customers >> text=テスト 太郎');
+  await page.click('form[action$="/reviewed"] button');
+  await page.waitForSelector('.flash');
+  await page.waitForSelector('text=最終確認 12/10');
+  await page.goto(url('/admin'));
+  const row = page.locator(`.members tr[data-member="${memberId}"]`);
+  assert.doesNotMatch(await row.textContent(), /未確認/);
+});
+
+test('CSV を書き出せる', async () => {
+  const res = await fetch(url(`/admin/members/${memberId}/export.csv`), { headers: { cookie: await cookieHeader(consultant) } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/csv/);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // UTF-8 の BOM(Excel で文字化けしないため)
+  assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  const body = new TextDecoder().decode(bytes);
+  assert.match(body, /^名前,紹介者,会社名/);
+  assert.match(body, /テスト 太郎/);
+  // 営業マン本人も自分の分を書き出せる
+  const mine = await fetch(url('/customers/export.csv'), { headers: { cookie: await cookieHeader(member) } });
+  assert.equal(mine.status, 200);
+  assert.match(await mine.text(), /テスト 太郎/);
+});
+
+test('利用停止にすると営業マンは次の操作でログイン画面に戻り、解除で入れる', async () => {
+  const { page } = consultant;
+  await page.goto(url(`/admin/members/${memberId}`));
+  await clickConfirm(page, 'form[action$="/disable"] button');
+  await page.waitForSelector('.flash');
+  await page.waitForSelector('text=利用停止中');
+  const { page: mpage } = member;
+  await mpage.goto(url('/customers'));
+  await mpage.waitForURL(/\/login$/);
+  await mpage.fill('input[name=email]', MEMBER.email);
+  await mpage.fill('input[name=password]', MEMBER.password);
+  await mpage.click('button[type=submit]');
+  await mpage.waitForSelector('text=利用停止中');
+  // 解除
+  await clickConfirm(page, 'form[action$="/disable"] button');
+  await page.waitForSelector('.flash');
+  await mpage.goto(url('/login'));
+  await mpage.fill('input[name=email]', MEMBER.email);
+  await mpage.fill('input[name=password]', MEMBER.password);
+  await mpage.click('button[type=submit]');
+  await mpage.waitForURL(url('/'));
+});
+
+test('パスワード再設定リンクを発行すると営業マンが新しいパスワードを決められる', async () => {
+  const { page } = consultant;
+  await page.goto(url(`/admin/members/${memberId}`));
+  await clickConfirm(page, 'form[action$="/reset"] button');
+  const link = await (await page.waitForSelector('.notice a')).getAttribute('href');
+  assert.match(link, /\/invite\/[0-9a-f]{64}$/);
+  const other = {};
+  const rpage = await newPage(other);
+  await rpage.goto(link);
+  await rpage.waitForSelector('text=パスワードの再設定');
+  await rpage.fill('input[name=password]', 'member-pass-3');
+  await rpage.fill('input[name=confirm]', 'member-pass-3');
+  await rpage.click('button[type=submit]');
+  await rpage.waitForURL(url('/'));
+  await other.ctx.close();
+  MEMBER.password = 'member-pass-3';
+  // 元のタブは入り直す
+  const { page: mpage } = member;
+  await mpage.goto(url('/'));
+  await mpage.waitForURL(/\/login$/);
+  await mpage.fill('input[name=email]', MEMBER.email);
+  await mpage.fill('input[name=password]', MEMBER.password);
+  await mpage.click('button[type=submit]');
+  await mpage.waitForURL(url('/'));
+});
+
 test('ログに例外が出ていない', () => {
   assert.doesNotMatch(server.log(), /Uncaught|\[ERROR\]/);
 });
