@@ -42,6 +42,22 @@ export function formatDateJa(date: string): string {
   return `${m}/${d}`;
 }
 
+// 2026/12/10
+export function formatDateFullJa(date: string): string {
+  return date.replace(/-/g, '/');
+}
+
+// ISO 日時を日本時間の「12/10 15:04」にする
+export function formatDateTimeJa(iso: string): string {
+  const d = new Date(Date.parse(iso) + JST_OFFSET_MS);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+}
+
+// ISO 日時を日本時間の日付(YYYY-MM-DD)にする
+export function dateOfIso(iso: string): string {
+  return todayJst(new Date(iso));
+}
+
 function toHalfWidth(s: string): string {
   return s.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
 }

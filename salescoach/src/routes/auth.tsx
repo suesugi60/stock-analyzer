@@ -131,6 +131,8 @@ authRoutes.post('/invite/:token', async (c) => {
   const user = users.createUser({
     email: inv.email, name: values.name, role: inv.role, password_hash: await hashPassword(f.str('password')), industry,
   }, nowIso);
+  // 「その他」の業種は2段階目の契約を使わない
+  if (industry === 'other') users.updateUser(user.id, { use_close2: 0 });
   users.acceptInvite(inv.id, nowIso);
   await login(c, user);
   return redirect(c, homeOf(user), user.role === 'member'

@@ -1,6 +1,7 @@
 // 共通のレイアウトと部品。
 import { raw } from 'hono/html';
 import type { PropsWithChildren } from 'hono/jsx';
+import { addMonths, formatMonthJa } from '../dates.ts';
 import type { User } from '../types.ts';
 
 type LayoutProps = PropsWithChildren<{
@@ -70,6 +71,18 @@ export function Field({ label, hint, children }: PropsWithChildren<{ label: stri
       {children}
       {hint && <span class="small muted">{hint}</span>}
     </label>
+  );
+}
+
+// 月の切り替え(前月・翌月)
+export function MonthNav({ month, base, query = '' }: { month: string; base: string; query?: string }) {
+  const link = (m: string) => `${base}?month=${m}${query}`;
+  return (
+    <div class="monthnav">
+      <a href={link(addMonths(month, -1))} rel="nofollow">← 前月</a>
+      <span class="m">{formatMonthJa(month)}</span>
+      <a href={link(addMonths(month, 1))} rel="nofollow">翌月 →</a>
+    </div>
   );
 }
 

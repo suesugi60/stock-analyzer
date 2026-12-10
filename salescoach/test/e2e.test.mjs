@@ -180,6 +180,136 @@ test('RECOVERY_KEY でコンサルのパスワードを付け直せる', async (
   await cpage.waitForURL(/\/admin$/);
 });
 
+// ---------- 見込み客 ----------
+
+// Playwright のコンテキストの Cookie を fetch 用の文字列にする
+async function cookieHeader(holder) {
+  const cookies = await holder.ctx.cookies(server.http);
+  return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+}
+
+async function postForm(holder, path, params) {
+  return fetch(url(path), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: await cookieHeader(holder), origin: server.http, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(params).toString(),
+  });
+}
+
+// data-confirm 付きのボタン(確認ダイアログが出る)を押して進む
+async function clickConfirm(page, selector) {
+  page.once('dialog', (d) => d.accept());
+  await page.click(selector);
+}
+
+let customerId;
+
+test('見込み客を追加すると詳細に着き、一覧に出る', async () => {
+  const { page } = member;
+  await page.goto(url('/customers/new'));
+  await page.fill('input[name=name]', 'テスト 太郎');
+  await page.fill('input[name=company]', '株式会社テスト');
+  await page.fill('input[name=met_at]', '2026-12-01');
+  await page.check('input[name=is_target]');
+  await page.click('form.customer-form button[type=submit]');
+  await page.waitForURL(/\/customers\/\d+$/);
+  customerId = Number(page.url().match(/(\d+)$/)[1]);
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=met_at]'), '2026-12-01');
+  assert.equal(await page.isChecked('input[name=is_target]'), true);
+  await page.goto(url('/customers'));
+  await page.waitForSelector('text=テスト 太郎');
+  await page.waitForSelector('.tag.target');
+});
+
+test('名前が空、または日付が読めないと登録せず理由を出す', async () => {
+  const r1 = await postForm(member, '/customers', { name: '', met_at: '2026-12-01' });
+  assert.equal(r1.status, 400);
+  assert.match(await r1.text(), /名前を入れてください/);
+  // type=date の欄はブラウザからは不正な形式を送れないので、サーバー側の検証は直接 POST で確かめる
+  const r2 = await postForm(member, '/customers', { name: 'X', met_at: 'abc' });
+  assert.equal(r2.status, 400);
+  assert.match(await r2.text(), /出会った日「abc」が日付として読めません/);
+  // 年なしの日付は今年として受け付ける
+  const r3 = await postForm(member, '/customers', { name: '年なし', met_at: '12/3' });
+  assert.equal(r3.status, 303);
+  const { page } = member;
+  await page.goto(server.http + r3.headers.get('location'));
+  assert.equal(await page.inputValue('input[name=met_at]'), '2026-12-03');
+});
+
+test('ワンタップで「アプローチ予定」→「アプローチ実施」にできる', async () => {
+  const { page } = member;
+  await page.goto(url(`/customers/${customerId}`));
+  await page.click('button[name=action][value=plan]');
+  await page.waitForSelector('.tag.approach_planned');
+  await page.click('button[name=action][value=approach]');
+  await page.waitForSelector('.tag.approach');
+  assert.equal(await page.inputValue('input[name=approach_at]'), '2026-12-10');
+});
+
+test('編集して保存できる', async () => {
+  const { page } = member;
+  await page.goto(url(`/customers/${customerId}`));
+  await page.fill('input[name=next_action]', '来週電話する');
+  await page.fill('textarea[name=memo]', '紹介で会った');
+  await page.click('form.customer-form button[type=submit]');
+  await page.waitForSelector('.flash');
+  assert.equal(await page.inputValue('input[name=next_action]'), '来週電話する');
+  await page.goto(url('/customers'));
+  await page.waitForSelector('text=来週電話する');
+});
+
+test('検索とステージ絞り込み', async () => {
+  const { page } = member;
+  await page.goto(url('/customers?q=テスト'));
+  await page.waitForSelector('text=テスト 太郎');
+  await page.goto(url('/customers?q=いない人'));
+  await page.waitForSelector('text=該当する見込み客がいません');
+  await page.goto(url('/customers?stage=approach'));
+  await page.waitForSelector('text=テスト 太郎');
+  await page.goto(url('/customers?stage=meeting'));
+  await page.waitForSelector('text=該当する見込み客がいません');
+});
+
+test('アーカイブすると一覧から消え、アーカイブ一覧に出る', async () => {
+  const { page } = member;
+  await page.goto(url('/customers/new'));
+  await page.fill('input[name=name]', '消す人');
+  await page.click('form.customer-form button[type=submit]');
+  await page.waitForURL(/\/customers\/\d+$/);
+  await clickConfirm(page, 'form.archive-form button[type=submit]');
+  await page.waitForURL(/\/customers$/);
+  await page.waitForSelector('.flash');
+  assert.equal(await page.locator('.list').locator('text=消す人').count(), 0);
+  await page.goto(url('/customers?archived=1'));
+  await page.waitForSelector('.list >> text=消す人');
+});
+
+test('他人の見込み客は URL を直打ちしても 404', async () => {
+  // 2人目の営業マンを招待して登録する
+  const { page: cpage } = consultant;
+  await cpage.goto(url('/admin/invites'));
+  await cpage.fill('input[name=email]', 'member2@example.com');
+  await cpage.fill('input[name=name]', '二人目');
+  await cpage.click('form[action="/admin/invites"] button[type=submit]');
+  const link = await (await cpage.waitForSelector('.notice a')).getAttribute('href');
+  const other = {};
+  const page = await newPage(other);
+  await page.goto(link);
+  await page.fill('input[name=password]', 'second-pass-1');
+  await page.fill('input[name=confirm]', 'second-pass-1');
+  await page.click('button[type=submit]');
+  await page.waitForURL(url('/'));
+  const res = await page.goto(url(`/customers/${customerId}`));
+  assert.equal(res.status(), 404);
+  assert.equal(await page.locator('text=テスト 太郎').count(), 0);
+  const quick = await postForm(other, `/customers/${customerId}/quick`, { action: 'meeting' });
+  assert.equal(quick.status, 404);
+  await other.ctx.close();
+});
+
 test('ログに例外が出ていない', () => {
   assert.doesNotMatch(server.log(), /Uncaught|\[ERROR\]/);
 });
