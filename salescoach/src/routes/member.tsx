@@ -10,7 +10,7 @@ import { computeKpi, type Kpi } from '../kpi.ts';
 import { CustomerDetailPage, CustomerList, CustomerNewPage, type CustomerValues } from '../views/customers.tsx';
 import { DashboardPage } from '../views/dashboard.tsx';
 import { ActivitiesPage, SettingsPage, TargetsPage, TasksPage } from '../views/member.tsx';
-import { csvResponse } from './admin.tsx';
+import { csvResponse, importHandler, importPage } from './admin.tsx';
 import { login, passwordProblem } from './auth.tsx';
 
 export const memberRoutes = new Hono<AppEnv>();
@@ -127,6 +127,8 @@ memberRoutes.get('/customers/new', (c) => {
 
 // /customers/:id より前に登録する(export.csv を id と取らないように)
 memberRoutes.get('/customers/export.csv', (c) => csvResponse(c, c.get('user')!));
+memberRoutes.get('/customers/import', (c) => importPage(c, c.get('user')!, '/customers/import', '/customers'));
+memberRoutes.post('/customers/import', (c) => importHandler(c, c.get('user')!, '/customers/import', '/customers'));
 
 memberRoutes.post('/customers', async (c) => {
   const user = c.get('user')!;

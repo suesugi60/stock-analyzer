@@ -68,6 +68,12 @@ export class Form {
     return typeof v === 'string' ? v.trim() : '';
   }
 
+  // そのまま(CSV 本文など)
+  raw(key: string): string {
+    const v = this.body[key];
+    return typeof v === 'string' ? v : '';
+  }
+
   // 複数行のメモ(前後の空白だけ落とす)
   text(key: string): string {
     const v = this.body[key];

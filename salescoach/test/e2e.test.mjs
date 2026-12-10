@@ -531,6 +531,56 @@ test('パスワード再設定リンクを発行すると営業マンが新し�
   await mpage.waitForURL(url('/'));
 });
 
+// ---------- CSV 取り込み ----------
+
+async function postCsv(holder, path, csvText, filename = 'list.csv') {
+  const form = new FormData();
+  form.append('file', new Blob([csvText], { type: 'text/csv' }), filename);
+  return fetch(url(path), { method: 'POST', redirect: 'manual', headers: { cookie: await cookieHeader(holder), origin: server.http }, body: form });
+}
+
+test('書き出した CSV を読み込ませると、確認のあと件数が倍になる', async () => {
+  const exported = await (await fetch(url('/customers/export.csv'), { headers: { cookie: await cookieHeader(member) } })).text();
+  const before = exported.trim().split('\n').length - 1;
+  assert.ok(before >= 2);
+  // 1回目: プレビュー(まだ登録しない)
+  const preview = await postCsv(member, '/customers/import', exported);
+  assert.equal(preview.status, 200);
+  const html = await preview.text();
+  assert.match(html, new RegExp(`${before}件を取り込みます`));
+  assert.match(html, /テスト 太郎/);
+  assert.match(html, /name="confirm" value="1"/);
+  const after1 = await (await fetch(url('/customers/export.csv'), { headers: { cookie: await cookieHeader(member) } })).text();
+  assert.equal(after1.trim().split('\n').length - 1, before);
+  // 2回目: 確認して登録(画面の hidden と同じ内容を送る)
+  const confirmed = await postForm(member, '/customers/import', { text: exported, confirm: '1' });
+  assert.equal(confirmed.status, 303);
+  const after2 = await (await fetch(url('/customers/export.csv'), { headers: { cookie: await cookieHeader(member) } })).text();
+  assert.equal(after2.trim().split('\n').length - 1, before * 2);
+});
+
+test('「名前」の見出しがない CSV や 2MB 超のファイルは取り込まない', async () => {
+  const bad = await postCsv(member, '/customers/import', '氏名X,会社名\n山田,A\n');
+  assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /見出し「名前」が見つかりません/);
+  const big = await postCsv(member, '/customers/import', '名前\n' + 'あ'.repeat(2 * 1024 * 1024 + 10));
+  assert.equal(big.status, 400);
+  assert.match(await big.text(), /2MB/);
+  const empty = await postForm(member, '/customers/import', {});
+  assert.equal(empty.status, 400);
+  assert.match(await empty.text(), /ファイルを選んでください/);
+});
+
+test('コンサルは営業マンの詳細から CSV を取り込める', async () => {
+  const { page } = consultant;
+  await page.goto(url(`/admin/members/${memberId}/import`));
+  await page.waitForSelector('text=CSV取り込み');
+  const res = await postForm(consultant, `/admin/members/${memberId}/import`, { text: '名前,会社名,出会った日\n山本 花子,株式会社B,12/9\n', confirm: '1' });
+  assert.equal(res.status, 303);
+  await page.goto(url(`/admin/members/${memberId}`));
+  await page.waitForSelector('.customers >> text=山本 花子');
+});
+
 test('ログに例外が出ていない', () => {
   assert.doesNotMatch(server.log(), /Uncaught|\[ERROR\]/);
 });

@@ -2,13 +2,14 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../app.tsx';
 import { INVITE_DAYS, randomToken, sha256Hex } from '../auth.ts';
-import { customersToCsv } from '../csv.ts';
+import { csvToCustomers, customersToCsv } from '../csv.ts';
 import { labelsOf } from '../labels.ts';
 import { computeSummary, lagOf } from '../summary.ts';
 import type { Role, User } from '../types.ts';
 import { clock, formOf, idParam, isEmail, originOf, redirect, type Ctx } from '../web.ts';
 import { InvitesPage, MembersPage, type MemberRow } from '../views/admin.tsx';
 import { MemberDetailPage } from '../views/admin-member.tsx';
+import { ImportPage, type ImportPreview } from '../views/import.tsx';
 import { kpiFor, monthParam } from './member.tsx';
 
 export const adminRoutes = new Hono<AppEnv>();
@@ -143,4 +144,57 @@ adminRoutes.post('/invites/:id/delete', (c) => {
   const id = idParam(c);
   if (id) c.get('users').deleteInvite(id);
   return redirect(c, '/admin/invites', '招待を取り消しました。');
+});
+
+// --- CSV 取り込み(本人の /customers/import と共通) ---
+
+const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+
+export function importPage(c: Ctx, owner: User, action: string, backPath: string, extra: { preview?: ImportPreview | null; error?: string | null } = {}, status: 200 | 400 = 200) {
+  const user = c.get('user')!;
+  return c.html(<ImportPage user={user} flash={status === 200 ? c.get('flash') : null} action={action} backPath={backPath}
+    ownerName={user.id === owner.id ? null : owner.name} labels={labelsOf(owner)} useClose2={Boolean(owner.use_close2)}
+    preview={extra.preview} error={extra.error} />, status);
+}
+
+// 1回目(file あり)はプレビュー、2回目(confirm=1 と text)で登録する
+export async function importHandler(c: Ctx, owner: User, action: string, backPath: string): Promise<Response> {
+  const f = await formOf(c);
+  const { today, nowIso } = clock(c);
+  const labels = labelsOf(owner);
+  const fail = (error: string) => importPage(c, owner, action, backPath, { error }, 400);
+
+  if (f.str('confirm') === '1') {
+    const text = f.raw('text');
+    if (text.length > IMPORT_MAX_BYTES * 2) return fail('ファイルが大きすぎます(2MBまで)。分けて取り込んでください。');
+    const { rows, errors } = csvToCustomers(text, labels, today);
+    if (rows.length === 0) return fail(errors[0] ?? '取り込める行がありません。');
+    const n = c.get('data').createCustomers(owner.id, rows, today, nowIso);
+    return redirect(c, backPath, `${n}件を取り込みました。${errors.length > 0 ? `(${errors.length}行は飛ばしました)` : ''}`);
+  }
+
+  const file = f.file('file');
+  if (!file || file.size === 0) return fail('ファイルを選んでください。');
+  if (file.size > IMPORT_MAX_BYTES) return fail('ファイルが大きすぎます(2MBまで)。分けて取り込んでください。');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await file.arrayBuffer());
+  } catch {
+    return fail('UTF-8 として読めません。Excel なら「CSV UTF-8(コンマ区切り)」で保存し直してください。');
+  }
+  const { rows, errors } = csvToCustomers(text, labels, today);
+  if (rows.length === 0) return fail(errors[0] ?? '取り込める行がありません。');
+  return importPage(c, owner, action, backPath, { preview: { text, rows, errors } });
+}
+
+adminRoutes.get('/members/:id/import', (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  return importPage(c, member, `/admin/members/${member.id}/import`, `/admin/members/${member.id}`);
+});
+
+adminRoutes.post('/members/:id/import', (c) => {
+  const member = memberOf(c);
+  if (!member) return c.notFound();
+  return importHandler(c, member, `/admin/members/${member.id}/import`, `/admin/members/${member.id}`);
 });
