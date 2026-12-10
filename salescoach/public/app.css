@@ -193,7 +193,7 @@ input[type=checkbox] { width: 1.3rem; height: 1.3rem; vertical-align: middle; }
 
 table.table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: var(--radius); overflow: hidden; }
 table.table th, table.table td { padding: .55rem .6rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: .9rem; }
-table.table th { color: var(--muted); font-weight: 600; background: #f8fafc; }
+table.table th { color: var(--muted); font-weight: 600; background: #f8fafc; white-space: nowrap; }
 table.table td.num, table.table th.num { text-align: right; white-space: nowrap; }
 .table-wrap { overflow-x: auto; }
 

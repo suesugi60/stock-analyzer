@@ -243,6 +243,8 @@ test('名前が空、または日付が読めないと登録せず理由を出�
 test('ワンタップで「アプローチ予定」→「アプローチ実施」にできる', async () => {
   const { page } = member;
   await page.goto(url(`/customers/${customerId}`));
+  // 予定なしのときに「0」が文字として出ない(数値の && で起きる JSX の落とし穴)
+  assert.doesNotMatch(await page.innerHTML('form.quick-form'), />\s*0\s*</);
   await page.click('button[name=action][value=plan]');
   await page.waitForSelector('.tag.approach_planned');
   await page.click('button[name=action][value=approach]');

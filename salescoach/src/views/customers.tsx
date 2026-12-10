@@ -155,7 +155,7 @@ export function CustomerDetailPage({ user, flash, customer, values, labels, useC
           <div class="actions">
             {!c.is_target && <button type="submit" class="btn ghost small" name="action" value="target">{labels.target}にする</button>}
             {!c.approach_planned && !c.approach_at && <button type="submit" class="btn ghost small" name="action" value="plan">{labels.approach}予定</button>}
-            {c.approach_planned && !c.approach_at && <button type="submit" class="btn ghost small" name="action" value="unplan">予定を外す</button>}
+            {Boolean(c.approach_planned) && !c.approach_at && <button type="submit" class="btn ghost small" name="action" value="unplan">予定を外す</button>}
             {!c.approach_at && <button type="submit" class="btn small" name="action" value="approach">{labels.approach}実施</button>}
             {!c.meeting_at && <button type="submit" class="btn small" name="action" value="meeting">{labels.meeting}日を入れる</button>}
             {!c.close_at && <button type="submit" class="btn small" name="action" value="close">{labels.close}日を入れる</button>}

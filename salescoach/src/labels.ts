@@ -4,6 +4,12 @@ import type { Customer, Hints, Industry, KpiKey, Labels, Stage, User } from './t
 // 優先順位の順(Next View で合意した順)
 export const KPI_KEYS: readonly KpiKey[] = ['activity', 'list', 'target', 'approach', 'meeting', 'close', 'close2'];
 
+// 設定画面で「どの項目の名前か」を示す、業種に依らない呼び名
+export const KPI_KIND_JA: Record<KpiKey, string> = {
+  activity: '活動(1番目)', list: 'リスト(2番目)', target: 'ターゲット(3番目)', approach: 'アプローチ(4番目)',
+  meeting: '商談(5番目)', close: '契約・申込(6番目)', close2: '決済・成立(7番目)',
+};
+
 export const INDUSTRIES: { key: Industry; name: string }[] = [
   { key: 'insurance', name: '保険' },
   { key: 'realestate', name: '不動産' },

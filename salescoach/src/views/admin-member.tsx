@@ -7,6 +7,9 @@ import type { Customer, Labels, Task, User } from '../types.ts';
 import { DashboardBody } from './dashboard.tsx';
 import { Layout } from './layout.tsx';
 
+// 見込み客の表は長くなりすぎないよう、更新が新しい順にここまで
+const SHOWN_MAX = 100;
+
 export function MemberDetailPage(p: {
   user: User; flash: string | null; member: User; kpi: Kpi; summary: Summary; tasks: Task[]; customers: Customer[];
   labels: Labels; useClose2: boolean; today: string; lastReview: string | null; resetLink?: string | null;
@@ -67,13 +70,14 @@ export function MemberDetailPage(p: {
       <DashboardBody kpi={p.kpi} tasks={p.tasks.filter((t) => !t.done_at)} today={p.today} base={base} editable={false} approachLabel={labels.approach} />
 
       <h2>見込み客 {p.customers.length}人</h2>
+      {p.customers.length > SHOWN_MAX && <p class="muted small">更新が新しい{SHOWN_MAX}人を表示しています。全員は「CSV 書き出し」で。</p>}
       <div class="table-wrap customers">
         <table class="table">
           <thead>
             <tr><th>名前</th><th>ステージ</th><th>会社</th><th>出会った日</th><th>次の行動</th><th>更新</th></tr>
           </thead>
           <tbody>
-            {p.customers.map((c) => {
+            {[...p.customers].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, SHOWN_MAX).map((c) => {
               const st = stageOf(c, p.useClose2);
               return (
                 <tr>

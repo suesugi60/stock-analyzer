@@ -1,6 +1,6 @@
 // 活動の記録、次回までにやること、月の目標、設定の画面。
 import { formatDateJa, formatMonthJa } from '../dates.ts';
-import { INDUSTRIES, KPI_KEYS } from '../labels.ts';
+import { INDUSTRIES, KPI_KEYS, KPI_KIND_JA } from '../labels.ts';
 import type { Activity, Hints, KpiKey, Labels, Task, User } from '../types.ts';
 import { ErrorBox, Field, Layout, MonthNav } from './layout.tsx';
 
@@ -138,7 +138,7 @@ export function SettingsPage({ user, flash, labels, hints, useClose2, error, pas
         <h3 class="mt">ステージ・項目の名前</h3>
         <div class="grid2">
           {KPI_KEYS.map((k) => (
-            <Field label={`${k} の名前`}><input type="text" name={`label_${k}`} value={labels[k]} /></Field>
+            <Field label={`${KPI_KIND_JA[k]}の表示名`}><input type="text" name={`label_${k}`} value={labels[k]} /></Field>
           ))}
         </div>
         <h3 class="mt">アドバイスに付ける行動ヒント</h3>
