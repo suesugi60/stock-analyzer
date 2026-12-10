@@ -119,8 +119,9 @@ p { margin: .5rem 0; }
 @media (max-width: 480px) { .grid3 { grid-template-columns: repeat(3, 1fr); } }
 
 /* フォーム */
-.field { margin-bottom: .9rem; }
-.field label { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+.field { display: block; margin-bottom: .9rem; }
+.field .lbl { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+.field .small { display: block; margin-top: .2rem; }
 input[type=text], input[type=email], input[type=password], input[type=number], input[type=date], input[type=month], input[type=search], select, textarea {
   width: 100%;
   font: inherit;

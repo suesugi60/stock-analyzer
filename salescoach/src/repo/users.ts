@@ -57,12 +57,15 @@ export class UsersRepo {
     this.db.run('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)', tokenHash, userId, expiresAt, nowIso);
   }
 
-  // 有効なセッションの利用者。期限切れ・利用停止なら null
-  sessionUser(tokenHash: string, nowIso: string): User | null {
-    return this.db.one<User>(
-      'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0',
+  // 有効なセッションの利用者と期限。期限切れ・利用停止なら null
+  sessionUser(tokenHash: string, nowIso: string): { user: User; expires_at: string } | null {
+    const row = this.db.one<User & { session_expires_at: string }>(
+      'SELECT u.*, s.expires_at AS session_expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0',
       tokenHash, nowIso,
     );
+    if (!row) return null;
+    const { session_expires_at, ...user } = row;
+    return { user, expires_at: session_expires_at };
   }
 
   touchSession(tokenHash: string, expiresAt: string): void {
