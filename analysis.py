@@ -29,6 +29,8 @@ DEFAULTS: dict[str, Any] = {
     "min_daily_turnover_jpy": 100_000_000,  # 売買代金がこれ未満なら流動性リスクを警告
     "swing_lookback_days": 120,       # 支持線・抵抗線を探す期間
     "chart_days": 250,                # ダッシュボードのチャートに渡す日数
+    "deviation_lookback_days": 500,   # 25日線乖離を「その銘柄の過去」と比べる期間(約2年)
+    "deviation_min_history_days": 120,  # これ未満の履歴しか無い銘柄は過去との比較をしない
 }
 
 FUNDAMENTAL_CATEGORY_MAX = 20
@@ -63,6 +65,14 @@ def _first(*values: Any) -> float | None:
         if x is not None:
             return x
     return None
+
+
+def _add(a: Any, b: Any) -> float | None:
+    """両方そろっている時だけ足す(片方でも欠けていれば None)。"""
+    a, b = _f(a), _f(b)
+    if a is None or b is None:
+        return None
+    return a + b
 
 
 def _div(a: Any, b: Any) -> float | None:
@@ -152,12 +162,43 @@ def fmt_market_cap(value: float | None, currency: str) -> str:
     return f"{value / 1e9:,.1f}B {currency}"
 
 
-def _item(name: str, value_text: str, points: int, max_points: int, comment: str = "") -> dict[str, Any]:
-    return {"item": name, "value": value_text, "points": points, "max": max_points, "comment": comment}
+def _item(
+    name: str, value_text: str, points: int, max_points: int, comment: str = "", available: bool = True
+) -> dict[str, Any]:
+    """採点項目。available=False は「データが無くて判定できない」項目で、0点ではなく採点対象から外す。"""
+    return {
+        "item": name,
+        "value": value_text,
+        "points": points if available else 0,
+        "max": max_points,
+        "comment": comment,
+        "available": available,
+    }
+
+
+def _half_up(x: float) -> int:
+    return int(math.floor(x + 0.5))
 
 
 def _category(name: str, items: list[dict[str, Any]], max_points: int) -> dict[str, Any]:
-    return {"name": name, "points": sum(i["points"] for i in items), "max": max_points, "items": items}
+    """データがある項目だけで採点して、カテゴリの満点に換算する。
+
+    データ欠損を0点として数えると「分からない」ことが「悪い」ことにすり替わるため、欠損項目は分母からも外す。
+    全項目が欠損なら points は None(カテゴリごと総合点の対象外)。coverage は配点のうちデータで裏付けられた割合。
+    """
+    full_max = sum(i["max"] for i in items)
+    raw_max = sum(i["max"] for i in items if i["available"])
+    raw_points = sum(i["points"] for i in items if i["available"])
+    points = None if raw_max == 0 else max(0, min(max_points, _half_up(raw_points / raw_max * max_points)))
+    return {
+        "name": name,
+        "points": points,
+        "max": max_points,
+        "raw_points": raw_points,
+        "raw_max": raw_max,
+        "coverage": (raw_max / full_max) if full_max else 0.0,
+        "items": items,
+    }
 
 
 # ------------------------------------------------------------
@@ -178,15 +219,30 @@ def build_financial_table(statements: dict[str, Any]) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for i, p in enumerate(periods):
-        revenue = g(inc, "revenue", i)
         op = g(inc, "operating_income", i)
         ni = g(inc, "net_income", i)
-        eps = _first(g(inc, "eps_diluted", i), g(inc, "eps_basic", i))
+        # 売上高の行が無い場合は、同じ値になる別の組み合わせから求める(売上総利益+売上原価、営業利益+費用合計)
+        revenue = _first(
+            g(inc, "revenue", i),
+            _add(g(inc, "gross_profit", i), g(inc, "cost_of_revenue", i)),
+            _add(op, g(inc, "total_expenses", i)),
+        )
         equity = g(bal, "equity", i)
         assets = g(bal, "total_assets", i)
         debt = g(bal, "total_debt", i)
         cash = _first(g(bal, "cash_and_st_investments", i), g(bal, "cash", i))
         shares = _first(g(bal, "shares_outstanding", i), g(inc, "shares_diluted", i))
+        # EPSの行が無い場合は 純利益÷株式数 で求める(期中平均株式数があればそれを、無ければ期末株式数を使う)
+        eps_reported = _first(g(inc, "eps_diluted", i), g(inc, "eps_basic", i))
+        eps = eps_reported
+        if eps is None:
+            eps = _div(ni, _first(g(inc, "shares_diluted", i), g(bal, "shares_outstanding", i)))
+        ebitda = _first(
+            g(inc, "ebitda", i),
+            _add(g(inc, "ebit", i), g(inc, "depreciation", i)),
+            g(inc, "normalized_ebitda", i),
+            _add(op, g(cf, "depreciation", i)),
+        )
         ocf = g(cf, "operating_cf", i)
         fcf = g(cf, "free_cf", i)
         capex = g(cf, "capex", i)
@@ -201,9 +257,10 @@ def build_financial_table(statements: dict[str, Any]) -> list[dict[str, Any]]:
                 "gross_profit": g(inc, "gross_profit", i),
                 "operating_income": op,
                 "net_income": ni,
-                "ebitda": g(inc, "ebitda", i),
+                "ebitda": ebitda,
                 "unusual_items": g(inc, "unusual_items", i),
                 "eps": eps,
+                "eps_derived": eps is not None and eps_reported is None,
                 "op_margin": _div(op, revenue),
                 "net_margin": _div(ni, revenue),
                 "equity": equity,
@@ -302,7 +359,11 @@ def _dividend_yield_fraction(profile: dict[str, Any], price: float | None, dps_t
 
 
 def build_current_ratios(
-    profile: dict[str, Any], rows: list[dict[str, Any]], price: float | None, dps_ttm: float | None
+    profile: dict[str, Any],
+    rows: list[dict[str, Any]],
+    price: float | None,
+    dps_ttm: float | None,
+    balance_latest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     latest = rows[-1] if rows else {}
     eps = _first(profile.get("trailingEps"), latest.get("eps"))
@@ -317,8 +378,16 @@ def build_current_ratios(
     roa = _first(profile.get("returnOnAssets"), latest.get("roa"))
     op_margin = _first(latest.get("op_margin"), profile.get("operatingMargins"))
     net_margin = _first(latest.get("net_margin"), profile.get("profitMargins"))
+    # 貸借対照表の項目は、年次決算より新しい四半期のものがあればそちらを使う(年次は最大1年古い)
+    balance_as_of = latest.get("period_end")
     equity_ratio = latest.get("equity_ratio")
     net_cash = latest.get("net_cash")
+    if balance_latest and balance_latest.get("as_of") and (not balance_as_of or balance_latest["as_of"] > balance_as_of):
+        balance_as_of = balance_latest["as_of"]
+        equity_ratio = _div(balance_latest.get("equity"), balance_latest.get("total_assets"))
+        cash_now = _first(balance_latest.get("cash_and_st_investments"), balance_latest.get("cash"))
+        debt_now = _f(balance_latest.get("total_debt"))
+        net_cash = (cash_now - debt_now) if cash_now is not None and debt_now is not None else None
     if net_cash is None:
         cash, debt = _f(profile.get("totalCash")), _f(profile.get("totalDebt"))
         net_cash = (cash - debt) if cash is not None and debt is not None else None
@@ -368,6 +437,8 @@ def build_current_ratios(
         "net_margin": net_margin,
         "equity_ratio": equity_ratio,
         "net_cash": net_cash,
+        "balance_as_of": balance_as_of,
+        "ebitda": ebitda,
         "net_debt_to_ebitda": net_debt_to_ebitda,
         "current_ratio": current_ratio,
         "ocf": ocf,
@@ -394,27 +465,45 @@ def build_current_ratios(
 # ファンダメンタル: スコアリング(各カテゴリ20点、計100点)
 # ------------------------------------------------------------
 def score_fundamentals(rows: list[dict[str, Any]], ratios: dict[str, Any]) -> dict[str, Any]:
+    """5カテゴリ×20点で採点する。データが無い項目は0点にせず採点対象から外し(_category 参照)、
+    どれだけのデータで採点できたかを coverage(0〜1)と missing(欠損項目名)で返す。"""
     latest = rows[-1] if rows else {}
+    previous = rows[-2] if len(rows) >= 2 else {}
     categories: list[dict[str, Any]] = []
 
     # --- 成長性 ---
-    rev_cagr, rev_years = _cagr_pct([r["revenue"] for r in rows])
-    op_cagr, op_years = _cagr_pct([r["operating_income"] for r in rows])
-    rev_yoy = latest.get("revenue_yoy_pct")
-    op_yoy = latest.get("operating_income_yoy_pct")
-    up_count = sum(1 for v in (rev_yoy, op_yoy) if v is not None and v > 0)
     growth_tiers = [(15, 8), (8, 6), (3, 4), (0, 2)]
+    rev_cagr, rev_years = _cagr_pct([r.get("revenue") for r in rows])
+    rev_item = _item(
+        f"売上高CAGR({rev_years}年)" if rev_cagr is not None else "売上高CAGR",
+        fmt_pct(rev_cagr, signed=True) if rev_cagr is not None else "データなし",
+        _tier_ge(rev_cagr, growth_tiers), 8, "年率15%以上で満点、3%未満は横ばい扱い",
+        available=rev_cagr is not None,
+    )
+    op_values = [v for v in (_f(r.get("operating_income")) for r in rows) if v is not None]
+    op_cagr, op_years = _cagr_pct([r.get("operating_income") for r in rows])
+    if len(op_values) < 2:
+        op_item = _item("営業利益CAGR", "データなし", 0, 8, "", available=False)
+    elif op_values[-1] <= 0:
+        op_item = _item(f"営業利益CAGR({op_years}年)", "直近期が営業赤字", 0, 8, "赤字転落・赤字継続は0点")
+    elif op_cagr is None:
+        op_item = _item("営業利益CAGR", "黒字転換(成長率は算出不可)", 0, 8, "始点が赤字のため率を出せない。採点対象外", available=False)
+    else:
+        op_item = _item(f"営業利益CAGR({op_years}年)", fmt_pct(op_cagr, signed=True), _tier_ge(op_cagr, growth_tiers), 8,
+                        "年率15%以上で満点")
+
+    def latest_change(key: str, label: str) -> dict[str, Any]:
+        now, before = _f(latest.get(key)), _f(previous.get(key))
+        if now is None or before is None:
+            return _item(label, "データなし", 0, 2, "", available=False)
+        yoy = _growth_pct(now, before)
+        text = fmt_pct(yoy, signed=True) if yoy is not None else ("増加" if now > before else "減少")
+        return _item(label, text, 2 if now > before else 0, 2, "前の期より増えていれば2点")
+
     categories.append(
         _category(
             "成長性",
-            [
-                _item(f"売上高CAGR({rev_years}年)", fmt_pct(rev_cagr, signed=True), _tier_ge(rev_cagr, growth_tiers), 8,
-                      "年率15%以上で満点、3%未満は横ばい扱い"),
-                _item(f"営業利益CAGR({op_years}年)", fmt_pct(op_cagr, signed=True), _tier_ge(op_cagr, growth_tiers), 8,
-                      "始点か終点が赤字なら算出不可(0点)"),
-                _item("直近期の増収・営業増益", f"売上{fmt_pct(rev_yoy, signed=True)} / 営業利益{fmt_pct(op_yoy, signed=True)}",
-                      {2: 4, 1: 2, 0: 0}[up_count], 4, "両方プラスで満点"),
-            ],
+            [rev_item, op_item, latest_change("revenue", "直近期の増収"), latest_change("operating_income", "直近期の営業増益")],
             FUNDAMENTAL_CATEGORY_MAX,
         )
     )
@@ -430,16 +519,19 @@ def score_fundamentals(rows: list[dict[str, Any]], ratios: dict[str, Any]) -> di
     elif ocf is not None:
         cf_points, cf_text = 0, "営業CFがマイナス"
     else:
-        cf_points, cf_text = 0, "営業CFデータなし"
+        cf_points, cf_text = 0, "データなし"
     categories.append(
         _category(
             "収益性",
             [
-                _item("ROE(自己資本利益率)", fmt_pct(roe_pct), _tier_ge(roe_pct, [(20, 8), (15, 6), (10, 4), (5, 2)]), 8,
-                      "20%以上で満点、10%が一般的な合格ライン"),
-                _item("営業利益率", fmt_pct(opm_pct), _tier_ge(opm_pct, [(20, 7), (10, 5), (5, 3), (0, 1)]), 7,
-                      "20%以上で満点(業種差が大きいので同業比較も必要)"),
-                _item("利益の質(営業CF vs 純利益)", cf_text, cf_points, 5, "営業CFが純利益を上回ると会計上の利益が現金で裏付けられている"),
+                _item("ROE(自己資本利益率)", fmt_pct(roe_pct) if roe_pct is not None else "データなし",
+                      _tier_ge(roe_pct, [(20, 8), (15, 6), (10, 4), (5, 2)]), 8,
+                      "20%以上で満点、10%が一般的な合格ライン", available=roe_pct is not None),
+                _item("営業利益率", fmt_pct(opm_pct) if opm_pct is not None else "データなし",
+                      _tier_ge(opm_pct, [(20, 7), (10, 5), (5, 3), (0, 1)]), 7,
+                      "20%以上で満点(業種差が大きいので同業比較も必要)", available=opm_pct is not None),
+                _item("利益の質(営業CF vs 純利益)", cf_text, cf_points, 5,
+                      "営業CFが純利益を上回ると会計上の利益が現金で裏付けられている", available=ocf is not None),
             ],
             FUNDAMENTAL_CATEGORY_MAX,
         )
@@ -448,59 +540,71 @@ def score_fundamentals(rows: list[dict[str, Any]], ratios: dict[str, Any]) -> di
     # --- 財務健全性 ---
     eq_ratio_pct = ratios["equity_ratio"] * 100 if ratios.get("equity_ratio") is not None else None
     net_cash = ratios.get("net_cash")
+    ebitda = ratios.get("ebitda")
     nd_ebitda = ratios.get("net_debt_to_ebitda")
-    if net_cash is not None and net_cash > 0:
+    debt_available = True
+    if net_cash is None:
+        debt_points, debt_text, debt_available = 0, "データなし", False
+    elif net_cash > 0:
         debt_points, debt_text = 6, "ネットキャッシュ(現金>有利子負債)"
     elif nd_ebitda is not None and nd_ebitda < 2:
         debt_points, debt_text = 4, f"純有利子負債/EBITDA {nd_ebitda:.1f}倍(軽い)"
     elif nd_ebitda is not None and nd_ebitda < 4:
         debt_points, debt_text = 2, f"純有利子負債/EBITDA {nd_ebitda:.1f}倍(やや重い)"
-    elif net_cash is not None or nd_ebitda is not None:
-        debt_points, debt_text = 0, "純有利子負債がEBITDAの4倍超、または赤字で返済能力が測れない"
+    elif nd_ebitda is not None:
+        debt_points, debt_text = 0, f"純有利子負債/EBITDA {nd_ebitda:.1f}倍(重い)"
+    elif ebitda is not None and ebitda <= 0:
+        debt_points, debt_text = 0, "純有利子負債あり・EBITDAが赤字(返済能力を測れない)"
     else:
-        debt_points, debt_text = 0, "負債データなし"
+        debt_points, debt_text, debt_available = 0, "純有利子負債あり・EBITDAのデータなし(判定不能)", False
+    current_ratio = ratios.get("current_ratio")
     fcf = ratios.get("fcf")
     categories.append(
         _category(
             "財務健全性",
             [
-                _item("自己資本比率", fmt_pct(eq_ratio_pct), _tier_ge(eq_ratio_pct, [(60, 8), (40, 6), (25, 4), (10, 2)]), 8,
-                      "40%以上で安定、金融・リース業は低くても正常"),
-                _item("有利子負債の重さ", debt_text, debt_points, 6, ""),
-                _item("流動比率", fmt_x(ratios.get("current_ratio"), 2), _tier_ge(ratios.get("current_ratio"), [(1.5, 3), (1.0, 2)]), 3,
-                      "1倍未満は短期の支払能力に注意(人材派遣など業種特性で低い場合もある)"),
-                _item("フリーCF", "プラス" if fcf is not None and fcf > 0 else ("マイナス" if fcf is not None else "N/A"),
-                      3 if fcf is not None and fcf > 0 else 0, 3, "設備投資後に現金が残っているか"),
+                _item("自己資本比率", fmt_pct(eq_ratio_pct) if eq_ratio_pct is not None else "データなし",
+                      _tier_ge(eq_ratio_pct, [(60, 8), (40, 6), (25, 4), (10, 2)]), 8,
+                      "40%以上で安定、金融・リース業は低くても正常", available=eq_ratio_pct is not None),
+                _item("有利子負債の重さ", debt_text, debt_points, 6, "", available=debt_available),
+                _item("流動比率", fmt_x(current_ratio, 2) if current_ratio is not None else "データなし",
+                      _tier_ge(current_ratio, [(1.5, 3), (1.0, 2)]), 3,
+                      "1倍未満は短期の支払能力に注意(人材派遣など業種特性で低い場合もある)", available=current_ratio is not None),
+                _item("フリーCF", ("プラス" if fcf > 0 else "マイナス") if fcf is not None else "データなし",
+                      3 if fcf is not None and fcf > 0 else 0, 3, "設備投資後に現金が残っているか", available=fcf is not None),
             ],
             FUNDAMENTAL_CATEGORY_MAX,
         )
     )
 
     # --- 割安度 ---
-    per, pbr = ratios.get("per"), ratios.get("pbr")
-    per_points = _tier_le(per, [(10, 8), (15, 6), (20, 4), (30, 2)]) if per is not None and per > 0 else 0
+    per, pbr, eps = ratios.get("per"), ratios.get("pbr"), ratios.get("eps")
+    loss_making = (eps is not None and eps <= 0) or (per is not None and per <= 0)
+    if per is not None and per > 0:
+        per_item = _item("PER(実績)", fmt_x(per), _tier_le(per, [(10, 8), (15, 6), (20, 4), (30, 2)]), 8,
+                         "10倍以下で満点、15倍が市場平均的な目安")
+    elif loss_making:
+        per_item = _item("PER(実績)", "赤字(算出不可)", 0, 8, "赤字のため0点")
+    else:
+        per_item = _item("PER(実績)", "データなし", 0, 8, "", available=False)
+    if pbr is None:
+        pbr_item = _item("PBR", "データなし", 0, 6, "", available=False)
+    elif pbr <= 0:
+        pbr_item = _item("PBR", "債務超過(純資産がマイナス)", 0, 6, "純資産がマイナスのため0点")
+    else:
+        pbr_item = _item("PBR", fmt_x(pbr, 2), _tier_le(pbr, [(1.0, 6), (1.5, 4), (3.0, 2)]), 6,
+                         "1倍割れは解散価値以下(東証も1倍割れ企業に改善要請)")
     per_pct = ratios.get("per_percentile")
     if per_pct is None:
-        hist_points, hist_text = 0, "過去PERのデータ不足(3期未満)または赤字"
+        hist_item = _item("過去PERとの比較", "赤字のため比較不可" if loss_making else "過去PERのデータ不足(3期未満)", 0, 6, "",
+                          available=False)
     elif per_pct <= 25:
-        hist_points, hist_text = 6, f"過去{len(ratios['per_hist'])}期のPERレンジの下位25%(割安圏)"
+        hist_item = _item("過去PERとの比較", f"過去{len(ratios.get('per_hist') or [])}期のPERレンジの下位25%(割安圏)", 6, 6, "")
     elif per_pct <= 50:
-        hist_points, hist_text = 3, "過去PERレンジの中央値以下"
+        hist_item = _item("過去PERとの比較", "過去PERレンジの中央値以下", 3, 6, "")
     else:
-        hist_points, hist_text = 0, "過去PERレンジの中央値より上(過去比では割高)"
-    categories.append(
-        _category(
-            "割安度",
-            [
-                _item("PER(実績)", fmt_x(per) if per is None or per > 0 else "赤字(算出不可)", per_points, 8,
-                      "10倍以下で満点、15倍が市場平均的な目安"),
-                _item("PBR", fmt_x(pbr, 2), _tier_le(pbr, [(1.0, 6), (1.5, 4), (3.0, 2)]), 6,
-                      "1倍割れは解散価値以下(東証も1倍割れ企業に改善要請)"),
-                _item("過去PERとの比較", hist_text, hist_points, 6, ""),
-            ],
-            FUNDAMENTAL_CATEGORY_MAX,
-        )
-    )
+        hist_item = _item("過去PERとの比較", "過去PERレンジの中央値より上(過去比では割高)", 0, 6, "")
+    categories.append(_category("割安度", [per_item, pbr_item, hist_item], FUNDAMENTAL_CATEGORY_MAX))
 
     # --- 株主還元 ---
     dy_pct = ratios["dividend_yield"] * 100 if ratios.get("dividend_yield") is not None else None
@@ -526,15 +630,25 @@ def score_fundamentals(rows: list[dict[str, Any]], ratios: dict[str, Any]) -> di
             [
                 _item("配当利回り", fmt_pct(dy_pct, 2), _tier_ge(dy_pct, [(4, 8), (3, 6), (2, 4), (1, 2)]), 8, "4%以上で満点"),
                 _item("配当性向", payout_text, payout_points, 6, ""),
-                _item("連続増配", f"{streak}期連続" if streak else "増配なし(または無配/データ不足)", streak_points, 6,
-                      "3期以上の連続増配で満点(決算期ごとの1株配当ベース)"),
+                _item("連続増配", f"{streak}期連続" if streak else "増配なし(または無配)", streak_points, 6,
+                      "3期以上の連続増配で満点(決算期ごとの1株配当ベース)", available=len(rows) >= 2),
             ],
             FUNDAMENTAL_CATEGORY_MAX,
         )
     )
 
-    total = sum(c["points"] for c in categories)
-    return {"total": total, "max": 100, "categories": categories}
+    scored = [c for c in categories if c["points"] is not None]
+    total = _half_up(sum(c["points"] for c in scored) / sum(c["max"] for c in scored) * 100) if scored else None
+    full_max = sum(i["max"] for c in categories for i in c["items"])
+    available_max = sum(i["max"] for c in categories for i in c["items"] if i["available"])
+    missing = [f"{c['name']}: {i['item']}" for c in categories for i in c["items"] if not i["available"]]
+    return {
+        "total": total,
+        "max": 100,
+        "coverage": (available_max / full_max) if full_max else 0.0,
+        "missing": missing,
+        "categories": categories,
+    }
 
 
 def fair_value_reference(
@@ -715,6 +829,15 @@ def compute_technicals(ohlcv: dict[str, Any], benchmark: dict[str, Any] | None, 
     support, resistance = _swing_levels(df, price, int(cfg["swing_lookback_days"]))
     hist_prev5 = _f(df["macd_hist"].iloc[-6]) if len(df) > 6 else None
 
+    # 25日線からの離れ具合を、(1)この銘柄自身の過去と比べた珍しさ (2)1日の値動き幅(ATR)の何倍か、で測る。
+    # RSIやボリンジャーは急騰が続くと「普通」に見えてしまうため、過熱度の判定にはこの2つも使う。
+    dev_history = ((close / df["ma25"] - 1) * 100).dropna().tail(int(cfg["deviation_lookback_days"])).values
+    dev25_percentile = None
+    if ma25 and len(dev_history) >= int(cfg["deviation_min_history_days"]):
+        dev25_percentile = float((dev_history <= dev_history[-1]).mean() * 100)
+    dev25_atr = ((price - ma25) / atr) if ma25 and atr else None
+    dev25_revert_pct = ((ma25 / price - 1) * 100) if ma25 and price else None
+
     chart = df.tail(int(cfg["chart_days"]))
     series = {
         "dates": [d.strftime("%Y-%m-%d") for d in chart["date"]],
@@ -762,6 +885,9 @@ def compute_technicals(ohlcv: dict[str, Any], benchmark: dict[str, Any] | None, 
         },
         "atr14": atr,
         "atr_pct": (atr / price * 100) if atr and price else None,
+        "dev25_percentile": dev25_percentile,
+        "dev25_atr": dev25_atr,
+        "dev25_revert_pct": dev25_revert_pct,
         "high_52w": high_52w,
         "low_52w": low_52w,
         "pos_52w_pct": pos_52w,
@@ -860,31 +986,86 @@ def score_trend(tech: dict[str, Any]) -> dict[str, Any]:
     return {"total": sum(i["points"] for i in items), "max": 100, "items": items}
 
 
-def classify_timing(tech: dict[str, Any]) -> dict[str, Any]:
-    """逆張り視点のタイミング区分。トレンド強度スコアとは別軸で「今買いやすい位置か」を見る。"""
+# 過熱度(0〜100)のしきい値。日米57銘柄・過去10年(約12万営業日)で過熱度の分布を測り、
+# 上位約5%を「過熱」、続く約9%を「やや過熱」、下位約5%を「売られすぎ」、続く約9%を「やや売られすぎ」とした。
+# 同じ検証で分かったこと(READMEに詳細): 「過熱」は株価の位置を表す区分であって下落の予告ではない。
+# 過熱の後の20営業日リターンの中央値は日本株で+0.2%(全期間は+1.2%)、米国株では全期間と差がなかった(+1.5%)。
+# 再現手順と数表は research/calibrate_heat.py。
+HEAT_HOT, HEAT_WARM, HEAT_COOL, HEAT_COLD = 88.0, 80.0, 24.0, 15.0
+HOT_LABELS = ("過熱", "やや過熱")
+COLD_LABELS = ("売られすぎ", "やや売られすぎ")
+
+# ファンダメンタルスコアの「データ充足率」(配点のうち実データで採点できた割合)の扱い
+LOW_COVERAGE = 0.7            # これ未満は「参考度が低い」と警告する
+MIN_COVERAGE_FOR_VERDICT = 0.5  # これ未満の点数は総合所見の根拠に使わない(テクニカルのみで所見を出す)
+
+
+def _clip(x: float, low: float = 0.0, high: float = 100.0) -> float:
+    return max(low, min(high, x))
+
+
+def heat_components(tech: dict[str, Any]) -> list[dict[str, Any]]:
+    """過熱度を構成する指標。それぞれ 0(売られすぎ側)〜100(過熱側)に直し、データがあるものだけ返す。"""
     rsi = tech.get("rsi14")
-    pct_b = tech.get("bb", {}).get("pct_b")
+    pct_b = (tech.get("bb") or {}).get("pct_b")
+    dev = (tech.get("ma_dist_pct") or {}).get("25")
+    percentile = tech.get("dev25_percentile")
+    dev_atr = tech.get("dev25_atr")
+    components: list[dict[str, Any]] = []
+    if rsi is not None:
+        components.append({"name": "RSI(14)", "value": f"{rsi:.1f}", "score": _clip(rsi),
+                           "note": "直近14日の上げ下げの強さ。70以上で買われすぎ、30以下で売られすぎが目安"})
+    if pct_b is not None:
+        components.append({"name": "ボリンジャー%B", "value": f"{pct_b:.2f}", "score": _clip(pct_b * 100),
+                           "note": "直近20日の値幅の中での位置。1以上は上限の外、0以下は下限の外"})
+    if percentile is not None:
+        dev_text = f"{dev:+.1f}%" if dev is not None else "N/A"
+        components.append({"name": "25日線からの乖離(この銘柄の過去約2年と比較)", "value": f"{dev_text}(下から{percentile:.0f}%の位置)",
+                           "score": _clip(percentile), "note": "100に近いほど、この銘柄としては珍しく上に離れている"})
+    if dev_atr is not None:
+        components.append({"name": "25日線からの距離(1日の値動き幅の何倍か)", "value": f"{dev_atr:+.1f}倍",
+                           "score": _clip(50 + 12.5 * dev_atr), "note": "±4倍で上限・下限。値動きの荒い銘柄でも比べられる物差し"})
+    return components
+
+
+def classify_timing(tech: dict[str, Any]) -> dict[str, Any]:
+    """今の株価の位置(平均からどれだけ離れているか)の区分。トレンド強度スコアとは別軸。
+
+    過熱度 = RSI・ボリンジャー%B・25日線乖離(自己ヒストリー内の順位)・25日線からのATR距離 を 0〜100 に直した平均。
+    RSIと%Bだけで見ると、急騰が続いてバンドが広がった銘柄を「中立」と判定してしまうため、乖離の2指標を加えている。
+    """
+    components = heat_components(tech)
+    heat = sum(c["score"] for c in components) / len(components) if components else None
+    rsi = tech.get("rsi14")
+    dev = (tech.get("ma_dist_pct") or {}).get("25")
+    percentile = tech.get("dev25_percentile")
+    revert = tech.get("dev25_revert_pct")
     price = tech["price"]
     ma25, ma75 = tech["ma"].get("25"), tech["ma"].get("75")
-    if (rsi is not None and rsi <= 30) or (pct_b is not None and pct_b <= 0):
-        return {
-            "label": "売られすぎ",
-            "level": "warning",
-            "reason": f"RSI {fmt_num(rsi, 1)}・ボリンジャー%B {fmt_num(pct_b, 2)}。短期的な反発余地はあるが、下降トレンド中なら『落ちるナイフ』の可能性",
-        }
-    if (rsi is not None and rsi >= 70) or (pct_b is not None and pct_b >= 1):
-        return {
-            "label": "過熱",
-            "level": "serious",
-            "reason": f"RSI {fmt_num(rsi, 1)}・ボリンジャー%B {fmt_num(pct_b, 2)}。新規の追いかけ買いは高値掴みになりやすい",
-        }
+    heat_text = f"過熱度{heat:.0f}/100" if heat is not None else "過熱度は算出不可"
+    dev_text = f"25日線から{dev:+.1f}%" if dev is not None else "25日線からの乖離は不明"
+    if percentile is not None:
+        if percentile >= 99.95:
+            dev_text += "(この銘柄の過去約2年で最大の離れ方)"
+        elif percentile >= 50:
+            dev_text += f"(この銘柄の過去約2年で上位{100 - percentile:.0f}%の離れ方)"
+        else:
+            dev_text += f"(この銘柄の過去約2年で下位{percentile:.0f}%)"
+    rsi_text = f"RSI {fmt_num(rsi, 1)}"
+
+    def result(label: str, level: str, reason: str) -> dict[str, Any]:
+        return {"label": label, "level": level, "reason": reason, "heat": heat, "components": components}
+
+    if heat is not None and heat >= HEAT_WARM:
+        revert_text = f"。25日線({ma25:,.1f})まで戻ると{revert:+.1f}%" if revert is not None and ma25 else ""
+        label = "過熱" if heat >= HEAT_HOT else "やや過熱"
+        return result(label, "serious" if label == "過熱" else "warning", f"{heat_text}。{dev_text}、{rsi_text}{revert_text}")
+    if heat is not None and heat <= HEAT_COOL:
+        label = "売られすぎ" if heat <= HEAT_COLD else "やや売られすぎ"
+        return result(label, "warning", f"{heat_text}。{dev_text}、{rsi_text}。短期的な反発余地はあるが、下降トレンド中なら『落ちるナイフ』の可能性")
     if tech["trend_label"] == "上昇トレンド" and ma25 and ma75 and ma75 <= price < ma25:
-        return {
-            "label": "押し目",
-            "level": "good",
-            "reason": f"上昇トレンド中で25日線({ma25:,.1f})を割り75日線({ma75:,.1f})の上で推移。トレンド内の調整局面",
-        }
-    return {"label": "中立", "level": "neutral", "reason": f"RSI {fmt_num(rsi, 1)}・%B {fmt_num(pct_b, 2)}。過熱でも売られすぎでもない"}
+        return result("押し目", "good", f"上昇トレンド中で25日線({ma25:,.1f})を割り75日線({ma75:,.1f})の上で推移。トレンド内の調整局面({heat_text})")
+    return result("中立", "neutral", f"{heat_text}({dev_text}、{rsi_text})。過熱でも売られすぎでもない")
 
 
 # ------------------------------------------------------------
@@ -898,29 +1079,48 @@ def combine_verdict(
     is_fund: bool = False,
 ) -> dict[str, Any]:
     f, t, tm = fscore["total"], tscore["total"], timing["label"]
+    hot, cold = tm in HOT_LABELS, tm in COLD_LABELS
     price, atr = tech["price"], tech.get("atr14")
     ma25, ma75 = tech["ma"].get("25"), tech["ma"].get("75")
     stop_text = f"{price - 2 * atr:,.1f}(現在値−2ATR)" if atr else "N/A"
     support_text = f"{tech['support']:,.1f}" if tech.get("support") else "N/A"
     resistance_text = f"{tech['resistance']:,.1f}" if tech.get("resistance") else "N/A"
     actions: list[str] = []
+    overheated = tm == "過熱"
+    revert = tech.get("dev25_revert_pct")
 
-    if is_fund:
-        # ETF・投資信託は財務諸表が無いのでテクニカルだけで所見を出す
-        if tm == "過熱":
-            label, level = "△ ETF: 過熱(押し目待ち)", "warning"
-        elif t >= 60:
-            label, level = "○ ETF: 上昇トレンド(テクニカルのみ評価)", "good"
-        elif t < 40:
-            label, level = "△ ETF: トレンドが弱い", "serious"
+    def stretch_notes() -> list[str]:
+        """平均から離れている局面で添える事実と、検証で分かっている範囲の注意書き。"""
+        notes = []
+        if revert is not None and ma25:
+            notes.append(f"今の離れ具合: 25日線({fmt_num(ma25, 1)})まで戻ると{revert:+.1f}%")
+        if overheated:
+            notes.append(
+                "過去の検証(日米57銘柄・10年)では、「過熱」の後の約1ヶ月は日本株で値上がりが平常より小さい傾向。"
+                "下落の予告ではないが、新規の買いは押し目を待つ考え方が一般的"
+            )
         else:
-            label, level = "○ ETF: 中立", "neutral"
-        summary = f"ETF・投資信託は財務諸表が無いためファンダメンタルスコアは対象外。トレンド{t}点・タイミング『{tm}』。{timing['reason']}"
+            notes.append("過去の検証(日米57銘柄・10年)では、「やや過熱」の後の値動きは平常と大差なし(下落の予告ではない)")
+        return notes
+
+    if is_fund or f is None or fscore.get("coverage", 1.0) < MIN_COVERAGE_FOR_VERDICT:
+        # ETF・投資信託、または財務データがほとんど取れない銘柄は、テクニカルだけで所見を出す
+        kind = "ETF" if is_fund else "財務データ不足"
+        if overheated:
+            label, level = f"△ {kind}: 過熱(テクニカルのみ評価)", "warning"
+        elif t >= 60:
+            label, level = f"○ {kind}: 上昇トレンド(テクニカルのみ評価)", "good"
+        elif t < 40:
+            label, level = f"△ {kind}: トレンドが弱い(テクニカルのみ評価)", "serious"
+        else:
+            label, level = f"○ {kind}: 中立(テクニカルのみ評価)", "neutral"
+        why = "ETF・投資信託は財務諸表が無いため" if is_fund else "財務データを取得できなかったため"
+        summary = f"{why}ファンダメンタルスコアは対象外。トレンド{t}点・タイミング『{tm}』。{timing['reason']}"
         actions += [
             f"買うなら25日線({fmt_num(ma25, 1)})付近の押し目、または抵抗線 {resistance_text} のブレイクを待つ",
             f"損切り目安: {stop_text}",
         ]
-    elif f >= 70 and t >= 60 and tm in ("押し目", "中立"):
+    elif f >= 70 and t >= 60 and not hot and tm != "売られすぎ":
         label, level = "◎ 有望(好業績 × 上昇トレンド)", "good"
         summary = f"ファンダ{f}点・トレンド{t}点。業績と株価の両方が強く、押し目での分割買いを検討しやすい局面。"
         actions += [
@@ -928,13 +1128,11 @@ def combine_verdict(
             f"損切り目安: {stop_text}、直近の支持線 {support_text}",
             f"上値の目安: 直近の抵抗線 {resistance_text}(ここを出来高を伴って抜ければ続伸期待)",
         ]
-    elif f >= 70 and tm == "過熱":
-        label, level = "△ 良い会社だが株価は過熱", "warning"
-        summary = f"ファンダ{f}点と内容は良いが、{timing['reason']}"
-        actions += [
-            f"追いかけ買いは避け、25日線({fmt_num(ma25, 1)})付近までの調整を待つ",
-            "既に保有中なら利確ではなく『追加買いを見送る』判断が基本(トレンドは強い)",
-        ]
+    elif f >= 70 and hot:
+        label = "△ 良い会社だが株価は過熱" if overheated else "○ 良い会社だが足元はやや過熱"
+        level = "warning"
+        summary = f"ファンダ{f}点と内容は良い。株価は平均から離れた位置にある。{timing['reason']}"
+        actions += stretch_notes() + [f"損切り目安: {stop_text}"]
     elif f >= 70 and t < 40:
         label, level = "○ 業績は良いが株価は弱い(逆張り候補)", "warning"
         summary = f"ファンダ{f}点に対しトレンド{t}点。市場に評価されていない、または業績以外の懸念材料がある可能性。"
@@ -943,8 +1141,8 @@ def combine_verdict(
             f"買うなら下げ止まりの確認後: 25日線({fmt_num(ma25, 1)})回復・MACDゴールデンクロス・出来高増",
             f"支持線 {support_text} 割れなら見送り",
         ]
-    elif f >= 55 and tm == "売られすぎ":
-        label, level = "○ 反発狙いの候補(売られすぎ)", "warning"
+    elif f >= 55 and cold:
+        label, level = f"○ 反発狙いの候補({tm})", "warning"
         summary = f"ファンダ{f}点で内容は悪くなく、{timing['reason']}"
         actions += [
             "反発狙いは小ロット・短期目線で。反発せず支持線を割るなら撤退",
@@ -961,6 +1159,11 @@ def combine_verdict(
         label, level = "× 見送り(業績・株価ともに弱い)", "critical"
         summary = f"ファンダ{f}点・トレンド{t}点。現時点で買う理由が見当たらない。"
         actions += ["監視対象から外すか、業績回復(増収増益への転換)を待つ"]
+    elif t >= 60 and hot:
+        label = "△ 上昇トレンドだが短期的に過熱" if overheated else "○ 上昇トレンド(足元はやや過熱)"
+        level = "warning"
+        summary = f"ファンダ{f}点・トレンド{t}点。株価の勢いは強く、平均から離れた位置にある。{timing['reason']}"
+        actions += stretch_notes() + [f"損切り目安: {stop_text}"]
     else:
         label, level = "○ 中立(決め手不足・監視継続)", "neutral"
         summary = f"ファンダ{f}点・トレンド{t}点・タイミング『{tm}』。強い買い材料も売り材料も無い。"
@@ -1079,7 +1282,7 @@ def analyze_stock(
     add_dividends_per_period(rows, dividends)
     add_historical_valuation(rows, ohlcv)
     dps_ttm = dividends_last_12m(dividends, tech["as_of"])
-    ratios = build_current_ratios(profile, rows, price, dps_ttm)
+    ratios = build_current_ratios(profile, rows, price, dps_ttm, statements.get("balance_latest"))
     is_fund = (profile.get("quoteType") or "").upper() in ("ETF", "MUTUALFUND", "INDEX")
     fscore = score_fundamentals(rows, ratios)
     fscore["applicable"] = not is_fund
@@ -1090,17 +1293,39 @@ def analyze_stock(
     flags = risk_flags(profile, rows, tech, ratios, is_jp, cfg)
     currency = profile.get("currency") or ("JPY" if is_jp else "USD")
 
+    quality = {
+        "coverage": fscore["coverage"],
+        "missing": fscore["missing"],
+        "low_coverage": (not is_fund) and fscore["coverage"] < LOW_COVERAGE,
+        "eps_derived": any(r.get("eps_derived") for r in rows),
+        "financials_as_of": rows[-1]["period_end"] if rows else None,
+        "balance_as_of": ratios.get("balance_as_of"),
+    }
+    if quality["low_coverage"]:
+        flags.insert(
+            0,
+            f"財務データの欠損が多く(データ充足率{quality['coverage'] * 100:.0f}%)、ファンダメンタルスコアは参考度が低い。"
+            "データ提供元の不具合・仕様変更の可能性もあるため、決算短信で確認を",
+        )
+
     notes = [
         f"株価データ: Yahoo Finance {tech['as_of']}終値ベース(5年日足)",
-        "財務データ: Yahoo Finance掲載の年次決算(最大5期)。四半期の最新決算は反映されないため、直近の決算短信は手動確認を推奨",
+        "財務データ: Yahoo Finance掲載の年次決算(最大5期)。損益は直近の四半期決算を反映しないため、決算短信は手動確認を推奨",
         "スコアは業種を問わず同じ物差しで採点した機械的な参考値。同業他社比較・ビジネスモデルの評価は含まない",
+        "データが無い項目は0点にせず採点対象から外し、残りの項目で満点換算している(データ充足率=配点のうち実データで採点できた割合)",
     ]
     if is_fund:
         notes.append("ETF・投資信託のため財務諸表なし(ファンダメンタルスコアは対象外)")
     elif rows:
-        notes.append(f"最新の財務データ: {rows[-1]['label']}")
+        notes.append(f"損益・キャッシュフロー: {rows[-1]['label']}まで")
+        if quality["balance_as_of"] and quality["balance_as_of"] > rows[-1]["period_end"]:
+            notes.append(f"自己資本比率・ネットキャッシュ: {quality['balance_as_of']}時点の四半期貸借対照表(年次決算より新しいため優先)")
+        if quality["eps_derived"]:
+            notes.append("EPS(1株利益)の過去分はデータ提供元に無いため、純利益÷期末株式数で算出(会社発表値とわずかに異なる場合がある)")
+        if quality["missing"]:
+            notes.append("データが無く採点対象外にした項目: " + "、".join(quality["missing"]))
     else:
-        notes.append("財務諸表データなし(ファンダメンタルスコアは0点になる)")
+        notes.append("財務諸表データなし(ファンダメンタルスコアは算出不可)")
 
     return {
         "ticker": ticker,
@@ -1131,13 +1356,27 @@ def analyze_stock(
         "verdict": verdict,
         "risk_flags": flags,
         "position": position_context(position, tech),
+        "data_quality": quality,
         "data_notes": notes,
     }
+
+
+def fundamental_score_text(a: dict[str, Any]) -> str:
+    """ファンダメンタルスコアの表示用文字列(対象外・データ不足・充足率の注記込み)。"""
+    fs = a["fundamental_score"]
+    if a.get("is_fund"):
+        return "対象外"
+    if fs["total"] is None:
+        return "算出不可(データなし)"
+    text = f"{fs['total']}/100"
+    if fs["coverage"] < 0.995:
+        text += f"(データ充足率 {fs['coverage'] * 100:.0f}%)"
+    return text
 
 
 def one_line_summary(a: dict[str, Any]) -> str:
     return (
         f"{a['name']}({a['ticker']}) {fmt_money(a['price'], a['currency'])} "
-        f"| ファンダ{a['fundamental_score']['total']}点 / トレンド{a['trend_score']['total']}点 "
+        f"| ファンダ {fundamental_score_text(a)} / トレンド{a['trend_score']['total']}点 "
         f"/ {a['timing']['label']} | {a['verdict']['label']}"
     )

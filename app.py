@@ -347,7 +347,7 @@ with tab_scan:
                             "種別": "株式",
                             "価格": fmt_money(a["price"], a["currency"]),
                             "前日比": fmt_pct(a["change_pct"], signed=True),
-                            "スコア": "対象外" if a.get("is_fund") else f"{a['fundamental_score']['total']} / T{a['trend_score']['total']}",
+                            "スコア": "対象外" if a.get("is_fund") else f"{'—' if a['fundamental_score']['total'] is None else a['fundamental_score']['total']} / T{a['trend_score']['total']}",
                             "総合所見": a["verdict"]["label"],
                             "コスト/PER": fmt_x(r.get("per")),
                             "純資産/PBR": fmt_x(r.get("pbr"), 2),

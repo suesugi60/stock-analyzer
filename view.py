@@ -11,6 +11,10 @@ import pandas as pd
 import streamlit as st
 
 from stock_analyzer.analysis import (
+    HEAT_COLD,
+    HEAT_COOL,
+    HEAT_HOT,
+    HEAT_WARM,
     fmt_market_cap,
     fmt_money,
     fmt_num,
@@ -200,8 +204,14 @@ def _ratio_lines(rows: list[dict[str, Any]], colors: list[str]) -> alt.Chart:
 
 
 def _score_bars(categories: list[dict[str, Any]], color: str) -> alt.LayerChart:
+    def shown(c: dict[str, Any]) -> str:
+        if c["points"] is None:
+            return "対象外(データなし)"
+        partial = "(一部データなし)" if c.get("coverage", 1.0) < 0.995 else ""
+        return f"{c['points']}/{c['max']}{partial}"
+
     df = pd.DataFrame(
-        [{"カテゴリ": c["name"], "点数": c["points"], "満点": c["max"], "表示": f"{c['points']}/{c['max']}"} for c in categories]
+        [{"カテゴリ": c["name"], "点数": c["points"] or 0, "満点": c["max"], "表示": shown(c)} for c in categories]
     )
     base = alt.Chart(df).encode(y=alt.Y("カテゴリ:N", sort=None, title=None))
     bg = base.mark_bar(color=MUTED, opacity=0.18, size=18, cornerRadiusEnd=4).encode(x=alt.X("満点:Q", title=None, axis=None))
@@ -212,7 +222,15 @@ def _score_bars(categories: list[dict[str, Any]], color: str) -> alt.LayerChart:
 
 def _items_table(items: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(
-        [{"項目": i["item"], "値": i["value"], "点数": f"{i['points']}/{i['max']}", "補足": i["comment"]} for i in items]
+        [
+            {
+                "項目": i["item"],
+                "値": i["value"],
+                "点数": f"{i['points']}/{i['max']}" if i.get("available", True) else "対象外",
+                "補足": i["comment"],
+            }
+            for i in items
+        ]
     )
 
 
@@ -246,12 +264,28 @@ def render_analysis(a: dict[str, Any], theme_type: str | None) -> None:
         f"{prof.get('exchange') or '-'} / {prof.get('sector') or '-'}・{prof.get('industry') or '-'} / "
         f"時価総額 {fmt_market_cap(prof.get('market_cap'), cur)} / 株価データ {a['as_of']} 時点"
     )
+    quality = a.get("data_quality") or {}
+    if quality.get("low_coverage"):
+        st.warning(
+            f"財務データの欠損が多く(データ充足率 {fs['coverage'] * 100:.0f}%)、ファンダメンタルスコアは参考度が低い状態です。"
+            "データ提供元の不具合・仕様変更の可能性もあるため、決算短信で確認してください。",
+            icon="⚠️",
+        )
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("株価", fmt_money(a["price"], cur), fmt_pct(a["change_pct"], signed=True))
-    m2.metric("ファンダメンタル", "対象外" if a.get("is_fund") else f"{fs['total']}/100")
+    if a.get("is_fund"):
+        m2.metric("ファンダメンタル", "対象外")
+    elif fs["total"] is None:
+        m2.metric("ファンダメンタル", "算出不可", "データなし", delta_color="off")
+    elif fs["coverage"] < 0.995:
+        m2.metric("ファンダメンタル", f"{fs['total']}/100", f"データ充足率 {fs['coverage'] * 100:.0f}%", delta_color="off")
+    else:
+        m2.metric("ファンダメンタル", f"{fs['total']}/100")
     m3.metric("トレンド強度", f"{ts['total']}/100", t["trend_label"], delta_color="off")
     m4.markdown("**タイミング**")
     m4.markdown(badge(timing["label"], timing["level"]), unsafe_allow_html=True)
+    if timing.get("heat") is not None:
+        m4.caption(f"過熱度 {timing['heat']:.0f}/100")
     m5.markdown("**総合所見**")
     m5.markdown(badge(verdict["label"], verdict["level"]), unsafe_allow_html=True)
 
@@ -264,8 +298,18 @@ def render_analysis(a: dict[str, Any], theme_type: str | None) -> None:
     st.subheader("📊 スコア内訳")
     s1, s2 = st.columns(2)
     with s1:
-        st.markdown(f"**ファンダメンタル {fs['total']}/100**" + ("(ETF・投信は対象外)" if a.get("is_fund") else ""))
+        if a.get("is_fund"):
+            st.markdown("**ファンダメンタル(ETF・投信は対象外)**")
+        elif fs["total"] is None:
+            st.markdown("**ファンダメンタル 算出不可(データなし)**")
+        else:
+            st.markdown(f"**ファンダメンタル {fs['total']}/100**")
         st.altair_chart(_score_bars(fs["categories"], colors[0]), use_container_width=True)
+        if fs.get("missing") and not a.get("is_fund"):
+            st.caption(
+                f"データ充足率 {fs['coverage'] * 100:.0f}%。データが無い項目は0点にせず採点対象から外し、残りの項目で満点換算しています"
+                f"(対象外: {'、'.join(fs['missing'])})。"
+            )
         with st.expander("採点の詳細(ファンダメンタル)"):
             for cat in fs["categories"]:
                 st.markdown(f"**{cat['name']} {cat['points']}/{cat['max']}**")
@@ -344,8 +388,8 @@ def render_analysis(a: dict[str, Any], theme_type: str | None) -> None:
                 {"指標": "ROE", "値": _pct(r.get("roe")), "参考": "10%以上が合格ライン"},
                 {"指標": "ROA", "値": _pct(r.get("roa")), "参考": "5%以上で優良"},
                 {"指標": "営業利益率", "値": _pct(r.get("op_margin")), "参考": "業種差が大きい"},
-                {"指標": "自己資本比率", "値": _pct(r.get("equity_ratio")), "参考": "40%以上で安定"},
-                {"指標": "ネットキャッシュ", "値": fmt_market_cap(r.get("net_cash"), cur) if r.get("net_cash") is not None else "N/A", "参考": "現金−有利子負債"},
+                {"指標": "自己資本比率", "値": _pct(r.get("equity_ratio")), "参考": "40%以上で安定" + (f"({r['balance_as_of']}時点)" if r.get("balance_as_of") else "")},
+                {"指標": "ネットキャッシュ", "値": fmt_market_cap(r.get("net_cash"), cur) if r.get("net_cash") is not None else "N/A", "参考": "現金−有利子負債" + (f"({r['balance_as_of']}時点)" if r.get("balance_as_of") else "")},
                 {"指標": "純有利子負債/EBITDA", "値": fmt_x(r.get("net_debt_to_ebitda")), "参考": "2倍以下が健全"},
                 {"指標": "流動比率", "値": fmt_x(r.get("current_ratio"), 2), "参考": "1倍以上が目安"},
                 {"指標": "配当利回り", "値": _pct(r.get("dividend_yield"), 2), "参考": f"直近12ヶ月配当 {fmt_num(r.get('dps_ttm'), 2)}"},
@@ -396,6 +440,20 @@ def render_analysis(a: dict[str, Any], theme_type: str | None) -> None:
         {"指標": "支持線 / 抵抗線(直近120日の転換点)", "値": f"{fmt_num(t.get('support'), 1)} / {fmt_num(t.get('resistance'), 1)}"},
     ]
     st.dataframe(zebra_style(pd.DataFrame(tech_rows)), use_container_width=True, hide_index=True)
+
+    # ---- タイミング判定の内訳 ----
+    if timing.get("components"):
+        st.markdown(f"**タイミング判定: {timing['label']}(過熱度 {timing['heat']:.0f}/100)**")
+        heat_rows = [
+            {"指標": c["name"], "値": c["value"], "換算(0〜100)": round(c["score"]), "見方": c["note"]} for c in timing["components"]
+        ]
+        st.dataframe(pd.DataFrame(heat_rows), use_container_width=True, hide_index=True)
+        st.caption(
+            f"過熱度は上の指標を0(売られすぎ側)〜100(過熱側)に直した平均です。{HEAT_HOT:.0f}以上で「過熱」、{HEAT_WARM:.0f}以上で「やや過熱」、"
+            f"{HEAT_COOL:.0f}以下で「やや売られすぎ」、{HEAT_COLD:.0f}以下で「売られすぎ」。"
+            "株価の位置(平均からの離れ具合)を表すもので、下落の予告ではありません。日米57銘柄・過去10年の検証では、"
+            "「過熱」の後の約1ヶ月のリターン(中央値)は日本株で+0.2%(全期間は+1.2%)、米国株では全期間と差がありませんでした。"
+        )
 
     # ---- リスク・ポジション ----
     st.subheader("⚠️ リスク・要手動確認")

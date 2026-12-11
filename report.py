@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from stock_analyzer.analysis import (
+    HEAT_COLD,
+    HEAT_COOL,
+    HEAT_HOT,
+    HEAT_WARM,
     fmt_big,
+    fundamental_score_text,
     fmt_market_cap,
     fmt_money,
     fmt_num,
@@ -43,7 +48,7 @@ def build_stock_report_markdown(a: dict[str, Any]) -> str:
         f"{prof.get('sector') or '-'}・{prof.get('industry') or '-'}"
     )
     lines.append(
-        f"- ファンダメンタルスコア: **{fs['total']}/100** / トレンド強度: **{ts['total']}/100** / "
+        f"- ファンダメンタルスコア: **{fundamental_score_text(a)}** / トレンド強度: **{ts['total']}/100** / "
         f"タイミング: **{a['timing']['label']}**({t['trend_label']})"
     )
     lines.append(f"- 総合所見: **{a['verdict']['label']}**")
@@ -55,14 +60,21 @@ def build_stock_report_markdown(a: dict[str, Any]) -> str:
         lines.append(f"- {act}")
     lines.append("")
 
-    lines.append(f"## 📊 ファンダメンタルスコア {fs['total']}/100")
+    lines.append(f"## 📊 ファンダメンタルスコア {fundamental_score_text(a)}")
     lines.append("| カテゴリ | 項目 | 値 | 点数 | 補足 |")
     lines.append("|---|---|---|---|---|")
     for cat in fs["categories"]:
+        cat_points = "対象外(データなし)" if cat["points"] is None else f"{cat['points']}/{cat['max']}"
         for i, item in enumerate(cat["items"]):
-            head = f"**{cat['name']} {cat['points']}/{cat['max']}**" if i == 0 else ""
-            lines.append(f"| {head} | {item['item']} | {item['value']} | {item['points']}/{item['max']} | {item['comment']} |")
+            head = f"**{cat['name']} {cat_points}**" if i == 0 else ""
+            points = f"{item['points']}/{item['max']}" if item.get("available", True) else "対象外"
+            lines.append(f"| {head} | {item['item']} | {item['value']} | {points} | {item['comment']} |")
     lines.append("")
+    if fs["missing"]:
+        lines.append(
+            f"データが無い項目は0点にせず採点対象から外し、残りの項目で満点換算しています(データ充足率 {fs['coverage'] * 100:.0f}%)。"
+        )
+        lines.append("")
 
     lines.append(f"## 📈 業績推移(単位: {'百万円' if cur == 'JPY' else '百万' + cur}、EPS/配当は{'円' if cur == 'JPY' else cur})")
     if a["financials"]:
@@ -108,8 +120,9 @@ def build_stock_report_markdown(a: dict[str, Any]) -> str:
     lines.append(f"| ROA | {_pct_or_na(r.get('roa'))} | 5%以上で優良 |")
     lines.append(f"| 営業利益率 | {_pct_or_na(r.get('op_margin'))} | 業種により大きく異なる |")
     lines.append(f"| 純利益率 | {_pct_or_na(r.get('net_margin'))} | |")
-    lines.append(f"| 自己資本比率 | {_pct_or_na(r.get('equity_ratio'))} | 40%以上で安定 |")
-    lines.append(f"| ネットキャッシュ | {fmt_big(r.get('net_cash'), cur)} | 現金−有利子負債(プラスなら実質無借金) |")
+    as_of = f"({r['balance_as_of']}時点)" if r.get("balance_as_of") else ""
+    lines.append(f"| 自己資本比率 | {_pct_or_na(r.get('equity_ratio'))} | 40%以上で安定{as_of} |")
+    lines.append(f"| ネットキャッシュ | {fmt_big(r.get('net_cash'), cur)} | 現金−有利子負債(プラスなら実質無借金){as_of} |")
     lines.append(f"| 純有利子負債/EBITDA | {fmt_x(r.get('net_debt_to_ebitda'))} | 2倍以下が健全 |")
     lines.append(f"| 流動比率 | {fmt_x(r.get('current_ratio'), 2)} | 1倍以上が目安 |")
     lines.append(f"| 配当利回り | {_pct_or_na(r.get('dividend_yield'), 2)} | 直近12ヶ月の配当 {fmt_num(r.get('dps_ttm'), 2)} |")
@@ -178,7 +191,24 @@ def build_stock_report_markdown(a: dict[str, Any]) -> str:
     for item in ts["items"]:
         lines.append(f"| {item['item']} | {item['value']} | {item['points']}/{item['max']} | {item['comment']} |")
     lines.append("")
-    lines.append(f"タイミング判定: **{a['timing']['label']}** — {a['timing']['reason']}")
+    timing = a["timing"]
+    lines.append(f"タイミング判定: **{timing['label']}** — {timing['reason']}")
+    if timing.get("components"):
+        lines.append("")
+        lines.append(
+            f"| 過熱度の内訳(0=売られすぎ側・100=過熱側。{HEAT_HOT:.0f}以上で過熱、{HEAT_WARM:.0f}以上でやや過熱、"
+            f"{HEAT_COOL:.0f}以下でやや売られすぎ、{HEAT_COLD:.0f}以下で売られすぎ) | 値 | 換算 | 見方 |"
+        )
+        lines.append("|---|---|---|---|")
+        for comp in timing["components"]:
+            lines.append(f"| {comp['name']} | {comp['value']} | {comp['score']:.0f} | {comp['note']} |")
+        lines.append(f"| **過熱度(上の平均)** | | **{timing['heat']:.0f}** | |")
+        lines.append("")
+        lines.append(
+            "過熱度は株価の位置(平均からの離れ具合)を表すもので、下落の予告ではありません。"
+            "日米57銘柄・過去10年の検証では、「過熱」の後の約1ヶ月のリターン(中央値)は日本株で+0.2%(全期間は+1.2%)、"
+            "米国株では全期間と差がありませんでした。"
+        )
     lines.append("")
 
     lines.append("## ⚠️ リスク・要手動確認")
