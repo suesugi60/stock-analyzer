@@ -25,6 +25,7 @@ tests/test_analyze_stock.py
 tests/test_current_ratios.py
 tests/test_fundamental_score.py
 tests/test_live_data_contract.py
+tests/test_module_reload.py
 tests/test_publish_script.py
 tests/test_statements.py
 tests/test_timing.py

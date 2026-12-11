@@ -18,7 +18,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from stock_analyzer import fetchers
+# `from stock_analyzer import fetchers` とは書かない。Streamlit がコード更新後にモジュールを読み込み直すとき、
+# 親パッケージに残った古い fetchers が返ってきて、新しい analysis と古い fetchers の組み合わせで動いてしまう
+# (公開版で実際に起きた)。この書き方なら sys.modules に無ければ必ず読み込み直される。
+import stock_analyzer.fetchers as fetchers
 from stock_analyzer.config import load_settings
 
 DEFAULTS: dict[str, Any] = {

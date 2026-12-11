@@ -1,6 +1,7 @@
-"""yfinanceからのデータ取得(日足OHLCV・企業プロファイル・年次財務三表・配当履歴)。
+"""yfinanceからのデータ取得(日足OHLCV・企業プロファイル・年次財務三表・最新四半期の貸借対照表・配当履歴)。
 
 すべて cached_with_retry でラップし、失敗時は前回キャッシュか None を返す。
+他のモジュールからは `import stock_analyzer.fetchers as fetchers` の形で読み込む(理由は analysis.py の冒頭)。
 """
 from __future__ import annotations
 
