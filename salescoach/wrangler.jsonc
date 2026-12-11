@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "salescoach",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // 見た目と画面の小さな動き。一致するファイルがある要求は Worker を通らずに配られる。
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // 組織は1つだけ(名前 main)。データは Durable Object 内蔵の SQLite に保存する(無料プランで使える方式)。
+  "durable_objects": { "bindings": [{ "name": "ORG", "class_name": "Org" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Org"] }],
+  "observability": { "enabled": true }
+}
