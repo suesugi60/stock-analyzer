@@ -144,6 +144,110 @@ const RouletteWheel = (() => {
     return 'data:audio/wav;base64,' + btoa(bin);
   }
 
+  // ---------- 音楽(BGM)の楽譜 ----------
+  // 音のファイルは使わず、その場で音を組み立てて鳴らす。明るいラウンジ風で、16 小節(1 小節 = 8 分音符 8 つ)をくり返す。
+  // 数字は音の高さ(MIDI のノート番号。60 = まん中のド)。
+  const MUSIC_BPM = 112;
+  const MUSIC_STEP = 60 / MUSIC_BPM / 2; // 8 分音符 1 つの秒数
+  const BAR = 8;
+  // 8 小節の和音(これを 2 回): F△7 → G7 → Em7 → Am7 → Dm7 → G7 → C△7 → Gm7・C7(最初の F△7 へもどる)
+  const BARS = [
+    { root: 41, chord: [53, 57, 60, 64] },
+    { root: 43, chord: [55, 59, 62, 65] },
+    { root: 40, chord: [52, 55, 59, 62] },
+    { root: 45, chord: [57, 60, 64, 67] },
+    { root: 38, chord: [50, 53, 57, 60] },
+    { root: 43, chord: [55, 59, 62, 65] },
+    { root: 48, chord: [55, 59, 60, 64] },
+    { root: 43, chord: [55, 58, 62, 65], root2: 48, chord2: [58, 60, 64, 67] }, // 小節の後半で和音が変わる
+  ];
+  // メロディ(16 小節)。[小節の中の位置 0〜7, 音の高さ, 長さ(8 分音符いくつ分)]
+  const LEAD = [
+    [[0, 76, 2], [3, 72, 1], [4, 69, 2], [6, 72, 2]],
+    [[0, 74, 3], [4, 71, 2], [6, 74, 2]],
+    [[0, 79, 2], [3, 76, 1], [4, 74, 2], [6, 71, 2]],
+    [[0, 72, 4], [5, 69, 1], [6, 72, 1], [7, 76, 1]],
+    [[0, 77, 2], [3, 74, 1], [4, 72, 2], [6, 69, 2]],
+    [[0, 71, 3], [4, 74, 2], [6, 77, 2]],
+    [[0, 76, 3], [3, 79, 1], [4, 76, 4]],
+    [[2, 74, 1], [3, 77, 1], [4, 76, 2], [6, 70, 2]],
+    [[0, 69, 2], [2, 72, 1], [3, 76, 3], [6, 77, 2]],
+    [[0, 79, 2], [3, 77, 1], [4, 74, 4]],
+    [[1, 71, 1], [2, 74, 1], [3, 79, 3], [6, 76, 2]],
+    [[0, 76, 2], [2, 72, 2], [4, 69, 4]],
+    [[0, 74, 1], [1, 77, 1], [2, 81, 3], [5, 77, 1], [6, 74, 2]],
+    [[0, 74, 2], [3, 71, 1], [4, 67, 4]],
+    [[0, 72, 2], [2, 76, 2], [4, 79, 2], [6, 84, 2]],
+    [[0, 82, 2], [2, 79, 2], [4, 76, 3]],
+  ];
+  const MUSIC_STEPS = LEAD.length * BAR;
+  const MUSIC_VOL = 0.85; // 音楽全体の大きさ(効果音や話し声のじゃまをしない大きさ)
+  /**
+   * s 番目の 8 分音符で鳴らす音の一覧。
+   *   kind: 'hat' きざみ / 'kick' ドン / 'rim' カッ / 'bass' ベース / 'chord' 和音 / 'lead' メロディ
+   */
+  function musicStep(s) {
+    const i = ((s % MUSIC_STEPS) + MUSIC_STEPS) % MUSIC_STEPS;
+    const barNo = Math.floor(i / BAR);
+    const k = i % BAR;
+    const bar = BARS[barNo % BARS.length];
+    const late = k >= 4 && bar.root2 !== undefined;
+    const root = late ? bar.root2 : bar.root;
+    const chord = late ? bar.chord2 : bar.chord;
+    const ev = [{ kind: 'hat', vol: k % 2 ? 0.55 : 1 }];
+    if (k === 0 || k === 4) { ev.push({ kind: 'kick' }); ev.push({ kind: 'bass', midi: root, len: 2.5 }); }
+    if (k === 2 || k === 6) ev.push({ kind: 'rim' });
+    if (k === 3 || k === 7) ev.push({ kind: 'bass', midi: root + 7, len: 0.9 });
+    if (k === 0 || k === 3 || k === 6) for (const m of chord) ev.push({ kind: 'chord', midi: m, len: k === 6 ? 1.8 : 2.6 });
+    for (const [at, midi, len] of LEAD[barNo]) if (at === k) ev.push({ kind: 'lead', midi, len });
+    return ev;
+  }
+
+  // 音楽の 1 音ずつを作る部品(c: 音の出口になる AudioContext、out: つなぐ先、t: 鳴らす時刻)
+  const noiseBufs = new WeakMap();
+  const freqOf = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  function mTone(c, out, type, freq, t, dur, vol) {
+    const o = c.createOscillator(); o.type = type; o.frequency.value = freq;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.05);
+  }
+  function mNoise(c, out, t, dur, type, freq, vol) {
+    let buf = noiseBufs.get(c);
+    if (!buf) {
+      buf = c.createBuffer(1, Math.floor(c.sampleRate * 0.25), c.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      noiseBufs.set(c, buf);
+    }
+    const src = c.createBufferSource(); src.buffer = buf;
+    const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+    src.connect(f).connect(g).connect(out); src.start(t); src.stop(t + dur + 0.02);
+  }
+  function mKick(c, out, t, vol) {
+    const o = c.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.11);
+    const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0006, t + 0.2);
+    o.connect(g).connect(out); o.start(t); o.stop(t + 0.24);
+  }
+  /** s 番目の 8 分音符の音を、時刻 t に鳴るよう予約する。 */
+  function playMusicStep(c, out, s, t) {
+    for (const e of musicStep(s)) {
+      const dur = (e.len || 1) * MUSIC_STEP;
+      if (e.kind === 'hat') mNoise(c, out, t, 0.045, 'highpass', 7000, 0.05 * e.vol);
+      else if (e.kind === 'rim') mNoise(c, out, t, 0.07, 'bandpass', 1900, 0.09);
+      else if (e.kind === 'kick') mKick(c, out, t, 0.32);
+      else if (e.kind === 'bass') { mTone(c, out, 'triangle', freqOf(e.midi), t, dur, 0.2); mTone(c, out, 'sine', freqOf(e.midi), t, dur, 0.12); }
+      else if (e.kind === 'chord') mTone(c, out, 'triangle', freqOf(e.midi), t, dur, 0.05);
+      else if (e.kind === 'lead') {
+        mTone(c, out, 'sine', freqOf(e.midi), t, dur + 0.25, 0.13);              // 鉄琴のような、すぐ小さくなる音
+        mTone(c, out, 'sine', freqOf(e.midi) * 2, t, Math.min(dur, 0.25), 0.03);
+        mTone(c, out, 'triangle', freqOf(e.midi), t, 0.12, 0.04);
+      }
+    }
+  }
+
   function createSounds() {
     let ctx = null;
     let muted = false;
@@ -152,7 +256,7 @@ const RouletteWheel = (() => {
     let loopEl = null;
     const readyCbs = [];
     const isReady = () => !!ctx && ctx.state === 'running';
-    const notify = () => { const r = isReady(); for (const f of readyCbs) { try { f(r); } catch { /* 画面側の都合 */ } } };
+    const notify = () => { const r = isReady(); for (const f of readyCbs) { try { f(r); } catch { /* 画面側の都合 */ } } musicSync(); };
     const ac = () => {
       try {
         if (!ctx) {
@@ -201,6 +305,50 @@ const RouletteWheel = (() => {
       const g = c.createGain(); g.gain.value = vol;
       src.connect(bp).connect(g).connect(c.destination); src.start();
     }
+    // ---------- 音楽(BGM)を鳴らすしくみ ----------
+    // 少し先の音までまとめて予約していく(画面の処理が一瞬止まっても、テンポがよれない)。
+    let musicWant = false;   // 画面が「いま鳴らしたい」と言っているか
+    let music = null;        // 鳴っている最中の { out, step, next, timer }
+    const musicCbs = [];
+    const emitMusic = () => { for (const f of musicCbs) { try { f(!!music); } catch { /* 画面側の都合 */ } } };
+    function musicTick() {
+      const c = ctx;
+      if (!music || !c || c.state !== 'running') return;
+      if (music.next < c.currentTime) music.next = c.currentTime + 0.05; // 大きく遅れたら(裏のタブなど)、いまから続ける
+      while (music.next < c.currentTime + 1.6) {
+        playMusicStep(c, music.out, music.step, music.next);
+        music.next += MUSIC_STEP;
+        music.step = (music.step + 1) % MUSIC_STEPS;
+      }
+    }
+    function musicStart() {
+      const c = ctx;
+      if (music || !c || c.state !== 'running') return;
+      const out = c.createGain(); // この回の出口。止めるときはここをしぼる(予約ずみの音もまとめて消える)
+      out.gain.setValueAtTime(0.0001, c.currentTime);
+      out.gain.linearRampToValueAtTime(MUSIC_VOL, c.currentTime + 0.9);
+      out.connect(c.destination);
+      music = { out, step: 0, next: c.currentTime + 0.1, timer: setInterval(musicTick, 200) };
+      musicTick();
+      emitMusic();
+    }
+    function musicStop() {
+      if (!music) return;
+      const m = music;
+      music = null;
+      clearInterval(m.timer);
+      try {
+        const now = ctx.currentTime;
+        m.out.gain.cancelScheduledValues(now);
+        m.out.gain.setValueAtTime(m.out.gain.value, now);
+        m.out.gain.linearRampToValueAtTime(0.0001, now + 0.5);
+      } catch { /* 止まっていれば、そのまま切る */ }
+      setTimeout(() => { try { m.out.disconnect(); } catch { /* 無視 */ } }, 900);
+      emitMusic();
+    }
+    /** 鳴らしたい・ミュートでない・音が出せる、の 3 つがそろったときだけ鳴らす。 */
+    function musicSync() { if (musicWant && !muted && isReady()) musicStart(); else musicStop(); }
+
     return {
       /** 音を使えるようにする。最初のタップ・キー操作の中で呼ぶ(ブラウザは一度触るまで音を出さない)。 */
       unlock() {
@@ -211,7 +359,11 @@ const RouletteWheel = (() => {
       get ready() { return isReady(); },
       get muted() { return muted; },
       onReadyChange(cb) { if (typeof cb === 'function') readyCbs.push(cb); },
-      setMuted(b) { muted = !!b; },
+      setMuted(b) { muted = !!b; musicSync(); },
+      /** 音楽(BGM)を鳴らしたいかどうかを伝える。実際に鳴るのは、ミュートでなく、音が出せるときだけ。 */
+      setMusic(b) { musicWant = !!b; musicSync(); },
+      get musicPlaying() { return !!music; },
+      onMusicChange(cb) { if (typeof cb === 'function') musicCbs.push(cb); },
       /** 無音を流し続けて、iPhone の消音スイッチが入っていても鳴るようにする(その間、聴いていた音楽は止まる)。 */
       setKeepAlive(b) { keepAlive = !!b; if (keepAlive) { if (unlocked) startLoop(); } else stopLoop(); },
       /** 玉が走る「コロコロ」。slow(0〜1)が大きいほど低く。 */
@@ -338,6 +490,6 @@ const RouletteWheel = (() => {
     return { rest, spin, stop, get spinning() { return !!current; }, el: wrap };
   }
 
-  return { wheelSvg, rimSvg, tableHtml, renderTable, shortAmount, silentWav, createSounds, create, FILL };
+  return { wheelSvg, rimSvg, tableHtml, renderTable, shortAmount, silentWav, createSounds, create, FILL, musicStep, playMusicStep, MUSIC_STEPS, MUSIC_STEP, MUSIC_VOL, MUSIC_BPM };
 })();
 if (typeof module !== 'undefined') module.exports = RouletteWheel;

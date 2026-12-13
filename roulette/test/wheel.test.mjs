@@ -91,6 +91,46 @@ test('renderTable: 2 回目からはボタンを作り直さず、変わった�
   assert.equal(container.firstElementChild.className, 'rtable settled');
 });
 
+test('音楽の楽譜: 16 小節をくり返し、どの小節にもベース・和音・メロディがある', () => {
+  assert.equal(W.MUSIC_STEPS, 16 * 8);
+  for (let bar = 0; bar < 16; bar++) {
+    const steps = Array.from({ length: 8 }, (_, k) => W.musicStep(bar * 8 + k));
+    const kinds = (k) => steps[k].map((e) => e.kind);
+    assert.ok(kinds(0).includes('bass') && kinds(0).includes('kick'), `小節 ${bar + 1} の頭にベースとドン`);
+    assert.equal(steps[0].filter((e) => e.kind === 'chord').length, 4, `小節 ${bar + 1} の頭に和音(4 つの音)`);
+    assert.ok(steps.every((st) => st.some((e) => e.kind === 'hat')), 'きざみは 8 分音符ぜんぶ');
+    assert.ok(steps.flat().some((e) => e.kind === 'lead'), `小節 ${bar + 1} にメロディ`);
+    assert.ok(kinds(2).includes('rim') && kinds(6).includes('rim'));
+  }
+  // くり返し: 16 小節たつと最初にもどる。負の数や大きな数でも壊れない
+  assert.deepEqual(W.musicStep(W.MUSIC_STEPS), W.musicStep(0));
+  assert.deepEqual(W.musicStep(-1), W.musicStep(W.MUSIC_STEPS - 1));
+  // 前半 8 小節と後半 8 小節は、和音は同じでメロディがちがう
+  const chordsOf = (s) => W.musicStep(s).filter((e) => e.kind === 'chord').map((e) => e.midi);
+  const leadOf = (bar) => JSON.stringify(Array.from({ length: 8 }, (_, k) => W.musicStep(bar * 8 + k).filter((e) => e.kind === 'lead')));
+  assert.deepEqual(chordsOf(0), chordsOf(64));
+  assert.notEqual(leadOf(0), leadOf(8));
+});
+
+test('音楽の楽譜: 音の高さと長さが、ちゃんと鳴る範囲に入っている', () => {
+  for (let s = 0; s < W.MUSIC_STEPS; s++) {
+    for (const e of W.musicStep(s)) {
+      if (e.kind === 'hat' || e.kind === 'kick' || e.kind === 'rim') continue;
+      assert.ok(Number.isInteger(e.midi), `高さは整数(${JSON.stringify(e)})`);
+      assert.ok(e.len > 0 && e.len <= 8, `長さは 1 小節まで(${JSON.stringify(e)})`);
+      if (e.kind === 'bass') assert.ok(e.midi >= 36 && e.midi <= 57, `ベースは低い音(${e.midi})`);
+      if (e.kind === 'chord') assert.ok(e.midi >= 48 && e.midi <= 70, `和音はまん中あたり(${e.midi})`);
+      if (e.kind === 'lead') assert.ok(e.midi >= 64 && e.midi <= 86, `メロディは高い音(${e.midi})`);
+    }
+  }
+  // メロディは、次の音が始まる前に終わる長さで書いてある(音がにごらない)
+  for (let bar = 0; bar < 16; bar++) {
+    const notes = [];
+    for (let k = 0; k < 8; k++) for (const e of W.musicStep(bar * 8 + k)) if (e.kind === 'lead') notes.push({ at: k, len: e.len });
+    notes.forEach((n, i) => { const next = i + 1 < notes.length ? notes[i + 1].at : 8; assert.ok(n.at + n.len <= next, `小節 ${bar + 1}: ${JSON.stringify(n)} が次の音に重なる`); });
+  }
+});
+
 test('shortAmount: 大きな数は短く書く', () => {
   assert.equal(W.shortAmount(10), '10');
   assert.equal(W.shortAmount(990), '990');

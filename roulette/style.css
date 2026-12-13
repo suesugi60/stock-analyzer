@@ -51,6 +51,7 @@ h2::before { content: '♥ '; color: var(--hot); }
   text-shadow: 0 2px 0 rgba(184, 17, 96, .55); box-shadow: 0 6px 0 var(--deep), 0 12px 22px rgba(255, 46, 136, .35); }
 .btn-primary:active:not(:disabled) { transform: translateY(6px); box-shadow: 0 0 0 var(--deep), 0 4px 10px rgba(255, 46, 136, .3); }
 .btn-ghost { font-size: .85rem; padding: 8px 14px; box-shadow: 0 3px 0 var(--line); }
+#music[aria-pressed="false"] { color: var(--muted); background: var(--soft); }
 .btn.mute { padding: 8px 12px; font-size: 1.05rem; box-shadow: 0 3px 0 var(--line); }
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; flex: none; line-height: 1;
   background: var(--c, #ffd6e7); border: 2px solid #fff; box-shadow: 0 2px 8px rgba(232, 62, 140, .28); font-size: 24px; }

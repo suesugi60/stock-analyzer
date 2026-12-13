@@ -15,6 +15,7 @@
   const FORCE_N = params.get('n');                    // mock のときだけ: 出る数字を決め打ち(テスト用)
   const KEY_HOST = 'roulette.host';
   const KEY_MUTED = 'roulette.muted';
+  const KEY_MUSIC = 'roulette.music';
   const KEY_CHIP = 'roulette.chip';
   const MAX_PRESENCE = 80; // 無料枠(同時100接続)の安全装置
   const WAIT_HOST_MS = Number(params.get('waitms')) || 6000; // 賭けに配信者の画面が応えないとき案内を出すまで
@@ -59,6 +60,9 @@
 
   const sounds = WH.createSounds();
   sounds.setMuted(store.get(KEY_MUTED) === true);
+  let musicOn = store.get(KEY_MUSIC) !== false; // 配信者の画面で音楽(BGM)を流すか。最初はオン
+  let musicResumeAt = 0;                        // 結果のファンファーレが鳴り終わるまで、音楽は待つ
+  sounds.onMusicChange((on) => { document.documentElement.dataset.bgm = on ? 'on' : 'off'; });
 
   function show(id) {
     for (const s of document.querySelectorAll('#app > .screen')) s.hidden = s.id !== id;
@@ -126,6 +130,8 @@
     if (token !== playToken) return; // もっと新しい回転に替わった
     playing = false;
     shown = room;
+    musicResumeAt = Date.now() + 2800; // ファンファーレのあとで音楽をもどす
+    setTimeout(render, 2850);
     render();
     if (room && room.state.phase === 'done' && room.state.spin && room.state.spin.id === sp.id) celebrate();
   }
@@ -282,6 +288,7 @@
     if (room === undefined) return;
     if (!room) {
       if (role === 'stage' || role === 'listener') show('screen-notfound');
+      updateMusic();
       return;
     }
     if (!shown) shown = room;
@@ -292,6 +299,25 @@
     }
     if (role === 'stage') renderBoard(stageView);
     if (role === 'listener') renderListener();
+    updateMusic();
+  }
+
+  /**
+   * 音楽(BGM)を流すかどうかを決める。賭けの受付中と、結果を見せているあいだに流す。
+   * 玉が回っている間(玉の音を聞かせる)と、結果が出た直後(ファンファーレ)は止める。表示専用では流さない。
+   */
+  function updateMusic() {
+    let want = false;
+    if (room && role === 'host') want = musicOn;
+    if (room && role === 'listener') {
+      const me = (room.players || {})[backend.uid];
+      want = document.visibilityState === 'visible' && !(me && me.banned); // ほかのアプリを見ている間は止める
+    }
+    if (want) {
+      const phase = viewPhase();
+      want = phase === 'bet' || (phase === 'done' && Date.now() >= musicResumeAt);
+    }
+    sounds.setMusic(want);
   }
 
   /** ミュートでないのに音を鳴らせない間だけ「タップで音をオン」を出す。 */
@@ -301,6 +327,8 @@
   sounds.onReadyChange(updateAudioBadge);
   function renderMute() {
     for (const id of ['mute', 'mute-l']) $(id).textContent = sounds.muted ? '🔇' : '🔊';
+    $('music').textContent = musicOn ? '🎵 音楽オン' : '🎵 音楽オフ';
+    $('music').setAttribute('aria-pressed', String(musicOn));
     updateAudioBadge();
   }
 
@@ -769,10 +797,11 @@
 
   // 音: ミュートの切り替えと、最初のタップ・キー操作・タブに戻ったときの解錠
   for (const id of ['mute', 'mute-l']) $(id).addEventListener('click', () => { sounds.setMuted(!sounds.muted); store.set(KEY_MUTED, sounds.muted); renderMute(); });
+  $('music').addEventListener('click', () => { musicOn = !musicOn; store.set(KEY_MUSIC, musicOn); renderMute(); render(); });
   document.addEventListener('pointerdown', () => sounds.unlock());
   document.addEventListener('touchend', () => sounds.unlock());
   document.addEventListener('keydown', () => sounds.unlock());
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sounds.unlock(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sounds.unlock(); render(); });
   renderMute();
 
   main();

@@ -479,6 +479,107 @@ test('途中参加: 回っている最中に再読み込みしても、続きか
   await context.close();
 });
 
+const waitBgm = (page, state) => page.waitForFunction((v) => document.documentElement.dataset.bgm === v, state, T);
+const bgm = (page) => page.evaluate(() => document.documentElement.dataset.bgm || 'off');
+
+test('音楽: 配信者の画面で、賭けの受付中に流れる。回っている間とファンファーレの間は止まり、そのあともどる', async () => {
+  const { context, host, code, errors } = await createRoom({ n: 17 });
+  await waitBgm(host, 'on'); // 部屋を作るボタンを押した = 音を出せる
+  assert.equal(await host.locator('#music').innerText(), '🎵 音楽オン');
+  await host.click('#spin');
+  await waitBgm(host, 'off'); // 玉の音を聞かせる
+  await host.locator('#screen-host [data-ref="result"] .disc.big').waitFor({ state: 'visible', ...T });
+  assert.equal(await bgm(host), 'off', '結果が出た直後はファンファーレだけ');
+  await waitBgm(host, 'on'); // 少しして音楽がもどる(結果を見せているあいだ)
+  await host.click('#next');
+  await host.waitForFunction(() => document.querySelector('#screen-host [data-ref="status"]').textContent.includes('第2ゲーム'), null, T);
+  assert.equal(await bgm(host), 'on', '次のゲームの受付中も流れたまま');
+  // 🔊 で全部の音を消すと、音楽も止まる
+  await host.click('#mute');
+  await waitBgm(host, 'off');
+  await host.click('#mute');
+  await waitBgm(host, 'on');
+  // 表示専用(配信ソフト用)では流さない
+  const { page: stage } = await open(context, `index.html?mock=1&quick=1&room=${code}&stage=1`);
+  await visible(stage, 'screen-stage');
+  await stage.mouse.click(5, 5);
+  await stage.waitForTimeout(500);
+  assert.equal(await bgm(stage), 'off');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('音楽: 「🎵 音楽」ボタンで音楽だけ消せて、再読み込みしても覚えている(効果音はそのまま)', async () => {
+  const { context, host, errors } = await createRoom({ extra: '&shareduid=1' });
+  await waitBgm(host, 'on');
+  await host.click('#music');
+  await waitBgm(host, 'off');
+  assert.equal(await host.locator('#music').innerText(), '🎵 音楽オフ');
+  assert.equal(await host.locator('#music').getAttribute('aria-pressed'), 'false');
+  assert.equal(await host.locator('#mute').innerText(), '🔊', '効果音はオンのまま');
+  await host.reload();
+  await visible(host, 'screen-host');
+  assert.equal(await host.locator('#music').innerText(), '🎵 音楽オフ');
+  await host.mouse.click(5, 5); // 画面にさわって音を出せるようにしても、流れない
+  await host.waitForTimeout(500);
+  assert.equal(await bgm(host), 'off');
+  await host.click('#music');
+  await waitBgm(host, 'on');
+  assert.equal(await host.locator('#music').innerText(), '🎵 音楽オン');
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('音楽: リスナーのスマホでも賭けの受付中に流れる。回っている間は止まり、🔊 で消せる。配信者が音楽をオフにしていても関係ない', async () => {
+  const { context, host, code } = await createRoom({ n: 17 });
+  await host.click('#music'); // 配信者は音楽オフ
+  await waitBgm(host, 'off');
+  const a = await joinAs(context, code, 'みゆ'); // 「参加する」を押した = 音を出せる
+  await waitBgm(a.page, 'on');
+  await tap(a.page, S.RED);
+  await waitTotal(host, S.RED, 10);
+  await host.click('#spin');
+  await waitBgm(a.page, 'off');
+  await a.page.locator('#screen-listener [data-ref="result"] .disc.big').waitFor({ state: 'visible', ...T });
+  await waitBgm(a.page, 'on');
+  await a.page.click('#mute-l');
+  await waitBgm(a.page, 'off');
+  await a.page.click('#mute-l');
+  await waitBgm(a.page, 'on');
+  // 部屋が閉じたら止まる
+  await host.click('#close-room');
+  await visible(a.page, 'screen-closed');
+  await waitBgm(a.page, 'off');
+  assert.deepEqual(a.errors, []);
+  await context.close();
+});
+
+test('音楽: 16 小節ぶんを実際に音にして、どの小節も鳴っていて、音が割れない大きさに収まっている', async () => {
+  const { context, host } = await createRoom();
+  const stat = await host.evaluate(async () => {
+    const W = RouletteWheel;
+    const sr = 22050;
+    const secs = W.MUSIC_STEPS * W.MUSIC_STEP + 1;
+    const off = new OfflineAudioContext(1, Math.ceil(sr * secs), sr);
+    const out = off.createGain();
+    out.gain.value = W.MUSIC_VOL;
+    out.connect(off.destination);
+    for (let s = 0; s < W.MUSIC_STEPS; s++) W.playMusicStep(off, out, s, 0.05 + s * W.MUSIC_STEP);
+    const d = (await off.startRendering()).getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+    const barLen = Math.floor(sr * W.MUSIC_STEP * 8);
+    const bars = [];
+    for (let b = 0; b < 16; b++) { let sum = 0; for (let i = b * barLen; i < (b + 1) * barLen; i++) sum += d[i] * d[i]; bars.push(Math.sqrt(sum / barLen)); }
+    return { peak, bars, secs };
+  });
+  assert.ok(stat.peak < 0.8, `いちばん大きい瞬間でも割れない(${stat.peak.toFixed(2)})`);
+  assert.ok(stat.peak > 0.2, `小さすぎない(${stat.peak.toFixed(2)})`);
+  for (const [i, v] of stat.bars.entries()) assert.ok(v > 0.03 && v < 0.2, `小節 ${i + 1} の大きさ ${v.toFixed(3)}`);
+  assert.ok(stat.secs > 30 && stat.secs < 40, `1 周はおよそ 34 秒(${stat.secs.toFixed(1)})`);
+  await context.close();
+});
+
 test('演出: ふつうの速さで玉が転がり、止まるまで結果もチップも見せない。玉は出た数字のマスに収まる', async () => {
   const context = await newContext();
   const { page: host, errors } = await open(context, 'index.html?mock=1&n=32');
