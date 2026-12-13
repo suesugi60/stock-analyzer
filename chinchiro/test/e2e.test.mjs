@@ -2355,3 +2355,70 @@ test('戦歴: 前の版の部屋(勝ち負けだけ残っている)でも今ま�
   assert.deepEqual([room.players[uid].wins, room.players[uid].losses], [1, 3]);
   await context.close();
 });
+
+test('先攻を選ぶ: 選んだ人は、配信に映す画面やスマホの「次の対決」にも先に振る人として出る。始めるか次へ進むと選択は消える', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { name: 'おやま', table: '2' });
+  const [ua, ub] = [await uidOf(kids[0].page), await uidOf(kids[1].page)];
+  const stagePage = await context.newPage();
+  await stagePage.goto(`${url}/index.html?mock=1&room=${code}&stage=1&quick=1`);
+  const stageLeft = stagePage.locator('#screen-stage .arena .fighter.host .fname');
+  await stageLeft.filter({ hasText: 'おやま' }).waitFor({ state: 'visible', ...T }); // ふだんは配信者が先
+  // 列の2番目の たろ を先攻に選ぶ(先頭の うさ ではない)
+  await host.click(`#lineup [data-first="${ub}"]`);
+  await host.locator(`#lineup [data-first="${ub}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  assert.equal((await settingsOf(host, code)).pick, ub);
+  await stageLeft.filter({ hasText: 'たろ' }).waitFor({ state: 'visible', ...T });
+  await host.locator('#screen-host .arena .fighter.host .fname').filter({ hasText: 'たろ' }).waitFor({ state: 'visible', ...T });
+  await kids[0].page.locator('#screen-listener .arena .fighter.host .fname').filter({ hasText: 'たろ' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await stagePage.locator('#screen-stage .arena .fighter.child .fname').innerText(), 'おやま');
+  // 始めると、選んだとおり たろ が親。選択は消える
+  await fixDice(host, diceSeq([1, 2, 3])); // たろ(親)ヒフミ → おやま・うさ の勝ち
+  await host.click('#start-match');
+  await kids[1].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.deepEqual([room.state.match.puid, room.state.match.uids], [ub, ['host', ua]]);
+  assert.equal(room.settings.pick, undefined);
+  assert.equal(room.settings.first, 'guest', '次からも挑戦者が先');
+  await kids[1].page.click('#listener-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  // もう一回の並びで配信者を選んでから「次の挑戦者」へ進むと、その選択は持ち越さない
+  await host.click('#lineup [data-first="host"]');
+  await pollUntil(async () => (await settingsOf(host, code)).pick === 'host');
+  await host.click('#next-match');
+  await pollUntil(async () => (await settingsOf(host, code)).pick === undefined);
+  await kids[0].page.click('#requeue');
+  await host.locator(`#lineup [data-first="${ua}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T }); // 覚えている決まり(挑戦者が先)どおり
+  await stageLeft.filter({ hasText: 'うさ' }).waitFor({ state: 'visible', ...T });
+  await context.close();
+});
+
+test('「代わりに振る」が先に入ったあとに届いた、押したのが前の場面の「振る」要求は捨てる(2投ぶん進まない)', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa']], {}, '&proxy=300');
+  const kid = kids[0].page;
+  const uid = await uidOf(kid);
+  await fixDice(host, diceSeq([5, 5, 2], [1, 3, 6], [2, 4, 6], [4, 4, 4])); // 親 2の目 → うさ 役なし・役なし・4ゾロ
+  await host.click('#start-match');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await host.locator('#roll-for-child').waitFor({ state: 'visible', ...T });
+  const seqBefore = (await readRoom(host, code)).state.seq; // うさ が「振る」を押したときの場面
+  await host.click('#roll-for-child'); // 代わりに振る(1投目: 役なし)
+  await pollUntil(async () => (await readRoom(host, code)).state.match.kids[uid].throws?.length === 1);
+  const inject = (at) => kid.evaluate(([c, n]) => {
+    const id = sessionStorage.getItem('chinchiro.uid');
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    db.rooms[c].actions = { [id]: { type: 'roll', at: n } };
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+    new BroadcastChannel('chinchiro-mock').postMessage({ type: 'change', tree: db });
+  }, [code, at]);
+  await inject(seqBefore); // 前の場面で押した要求が、遅れて届いた
+  await host.waitForTimeout(600);
+  let room = await readRoom(host, code);
+  assert.equal(room.state.match.kids[uid].throws.length, 1, '古い要求では振らない');
+  assert.equal(room.actions, undefined, '要求は消される');
+  // いまの場面で押した要求は受け付ける(スマホの「振る」は、押したときの場面の番号を付けて送る)
+  await kid.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await kid.click('#listener-roll');
+  await pollUntil(async () => (await readRoom(host, code)).state.match.kids[uid].throws?.length === 2);
+  await context.close();
+});

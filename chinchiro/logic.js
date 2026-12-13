@@ -135,7 +135,11 @@ const ChinchiroLogic = (() => {
       const kidsIn = m.kids && typeof m.kids === 'object' ? m.kids : {};
       const kids = {};
       for (const u of uids) kids[u] = fixSide(Object.hasOwn(kidsIn, u) ? kidsIn[u] : u === m.childUid ? m.child : null);
-      st.match = {
+      if (!uids.length) { // 相手のいない対戦は進められない(壊れた状態)。ロビーに戻して、次の対戦を始められるようにする
+        st.match = null;
+        st.result = null;
+        if (st.phase === 'parent' || st.phase === 'child' || st.phase === 'result') st.phase = 'lobby';
+      } else st.match = {
         uids, turn: Number.isInteger(m.turn) && m.turn >= 0 && m.turn < uids.length ? m.turn : 0, round: m.round,
         parent: fixSide(m.parent), kids,
         ...(puid !== HOST ? { puid } : {}),
@@ -401,6 +405,9 @@ const ChinchiroLogic = (() => {
       return x.bye ? { a: str(x.a), b: str(x.b), w: str(x.w), bye: true } : { a: str(x.a), b: str(x.b), w: str(x.w) };
     }));
     if (!rounds.length || !rounds[0].length) return null;
+    // 回戦ごとに試合数が半分になり、最後が決勝の1試合になっていなければ、表として使えない
+    for (let r = 0; r < rounds.length; r++) if (rounds[r].length !== rounds[0].length / 2 ** r) return null;
+    if (rounds[rounds.length - 1].length !== 1) return null;
     return { ids: list(t.ids).filter((x) => typeof x === 'string' && x), rounds, champ: str(t.champ) };
   }
 
@@ -436,6 +443,7 @@ const ChinchiroLogic = (() => {
     cell.w = winner;
     if (r + 1 < tour.rounds.length) {
       const next = tour.rounds[r + 1][i >> 1];
+      if (!next) return;
       if (i % 2 === 0) next.a = winner; else next.b = winner;
     } else tour.champ = winner;
   }

@@ -638,3 +638,22 @@ test('トーナメント: 対戦中は始める・終えるができない。同
   assert.equal('tour' in L.normalizeState(undefined), false);
   assert.deepEqual(L.normalizeState(undefined), L.createState());
 });
+
+test('壊れた状態への備え: 相手のいない対戦はロビーに戻し、形のおかしいトーナメント表は捨てる(進行が止まらない)', () => {
+  // 親と同じ人しか子にいない(= 相手がいない)対戦: だれの番にもならず止まってしまうので、ロビーに戻す
+  const stuck = { seq: 5, phase: 'child', match: { puid: 'a', uids: ['a'], turn: 0, round: 1, parent: { done: true }, kids: { a: { done: false } } } };
+  const n = L.normalizeState(stuck);
+  assert.equal(n.match, null); assert.equal(n.phase, 'lobby'); assert.equal(n.result, null);
+  assert.equal(L.startMatch(stuck, ['b']).phase, 'parent', '次の対戦を始められる');
+  // 回戦ごとに試合数が半分になっていない表は使わない
+  const good = L.createTour(['a', 'b', 'c', 'd']);
+  assert.ok(L.normalizeState({ seq: 1, phase: 'lobby', tour: good }).tour);
+  assert.equal(L.normalizeState({ seq: 1, phase: 'lobby', tour: { ...good, rounds: [good.rounds[0]] } }).tour, undefined, '決勝の回戦が無い');
+  assert.equal(L.normalizeState({ seq: 1, phase: 'lobby', tour: { ...good, rounds: [good.rounds[0], []] } }).tour, undefined);
+  assert.equal(L.normalizeState({ seq: 1, phase: 'lobby', tour: { ...good, rounds: [good.rounds[0], good.rounds[0]] } }).tour, undefined);
+  // 表が捨てられた状態でトーナメントの試合が決着しても落ちない(ふつうの対戦として終わる)
+  let s = L.startTourMatch(L.startTour(L.createState(), ['a', 'b', 'c', 'd']));
+  s.tour.rounds = [s.tour.rounds[0]];
+  const r = L.applyThrow(s, 'parent', roll([1, 2, 3]), SETTINGS);
+  assert.equal(r.state.phase, 'result'); assert.equal(r.state.tour, undefined);
+});

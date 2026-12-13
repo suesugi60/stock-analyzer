@@ -379,21 +379,27 @@
     if (ids.length < 2) return null;
     return { kind: 'again', ids, def: ids.includes(pu) ? pu : ids[0] };
   }
-  let firstPick = null; // 親機で選んだ「先に振る人」。対戦を始めたら忘れる
-  /** その顔ぶれで親(先に振る人)になる人。 */
-  function planParent(plan) { return firstPick && plan.ids.includes(firstPick) ? firstPick : plan.def; }
+  /**
+   * その顔ぶれで親(先に振る人)になる人。親機で名前をタップして選んだ人(settings.pick)がいればその人、いなければ決まりどおり。
+   * 選んだ人は settings に入れてあるので、スマホや表示専用の画面の「次の対決」にも同じ人が出る。対戦を始めたら消す。
+   */
+  function planParent(plan, rm) {
+    const pick = ((rm && rm.settings) || {}).pick;
+    return typeof pick === 'string' && plan.ids.includes(pick) ? pick : plan.def;
+  }
 
-  /** ロビーの対戦の場: 次に対決する人(左・右)と案内の文。left/right は参加者の id、null は「まだいない」。 */
+  /** ロビーの対戦の場: 次に対決する人(左 = 先に振る人、右 = 相手)と案内の文。left/right は参加者の id、null は「まだいない」。 */
   function lobbyView(rm, readonly) {
     const st = rm.state;
     const settings = rm.settings || {};
     const q = queueOrder(rm);
+    if (st.tour && st.tour.champ) return { left: st.tour.champ, right: undefined, leftSub: '🏆 優勝', center: '🏆', status: `${card(st.tour.champ, rm).name} の優勝!` };
+    const plan = nextPlan(rm); // 次に始まる対戦の顔ぶれ(無ければ null)
+    const first = plan ? planParent(plan, rm) : null; // 先に振る人(親機で選んだ人がいればその人)
+    const other = plan ? plan.ids.find((id) => id !== first) : null;
     if (st.tour) {
-      if (st.tour.champ) return { left: st.tour.champ, right: undefined, leftSub: '🏆 優勝', center: '🏆', status: `${card(st.tour.champ, rm).name} の優勝!` };
-      const nx = L.tourNext(st.tour);
-      if (!nx) return { left: null, right: null, status: 'トーナメント中' };
-      const c = st.tour.rounds[nx.r][nx.i];
-      return { left: c.a, right: c.b, leftSub: '次の試合', rightSub: '次の試合', status: `次の試合: ${L.tourRoundName(st.tour, nx.r)}` };
+      if (!plan) return { left: null, right: null, status: 'トーナメント中' };
+      return { left: first, right: other, leftSub: '次の試合・先に振る', rightSub: '次の試合', status: `次の試合: ${L.tourRoundName(st.tour, plan.r)}` };
     }
     const mode = L.vsMode(settings);
     if (mode === 'tour') {
@@ -404,16 +410,14 @@
     }
     if (mode === 'guest') {
       const n = Math.min(q.length, L.tableSize(settings) + 1);
-      return { left: q[0] || null, right: q[1] || null, leftSub: '次の対決', rightSub: '次の対決',
+      return { left: plan ? first : q[0] || null, right: plan ? other : null, leftSub: plan ? '親(先に振る)' : '次の対決', rightSub: plan ? '子' : '順番待ちから',
         status: n >= 2 ? (readonly ? '次の対決を待っています' : n > 2 ? `「対決スタート」でリスナー${n}人の対決` : '「対決スタート」でリスナー同士の対決') : q.length ? 'リスナー同士: あと1人並ぶと始められます' : '挑戦者を待っています' };
     }
     const n = Math.min(q.length, L.tableSize(settings));
-    if (settings.first === 'guest' && q.length) { // 挑戦者が先に振る(親)と決めてある: 左 = 先頭の挑戦者、右 = 配信者
-      return { left: q[0], right: HOST, leftSub: '親(先に振る)', rightSub: '子',
-        status: readonly ? '次の対決を待っています' : n > 1 ? `「対決スタート」で先頭の${n}人と同時に対決` : '「対決スタート」で先頭の人と対決' };
-    }
-    return { left: HOST, right: null, leftSub: '親', rightSub: '順番待ちから',
-      status: Object.keys(rm.queue || {}).length ? (readonly ? '次の対決を待っています' : n > 1 ? `「対決スタート」で先頭の${n}人と同時に対決` : '「対決スタート」で先頭の人と対決') : '挑戦者を待っています' };
+    const status = Object.keys(rm.queue || {}).length ? (readonly ? '次の対決を待っています' : n > 1 ? `「対決スタート」で先頭の${n}人と同時に対決` : '「対決スタート」で先頭の人と対決') : '挑戦者を待っています';
+    // 挑戦者が先に振る(親)とき: 左 = その挑戦者、右 = 配信者。ふだん(配信者が親)は今までどおり
+    if (plan && first !== HOST) return { left: first, right: HOST, leftSub: '親(先に振る)', rightSub: '子', status };
+    return { left: HOST, right: null, leftSub: '親', rightSub: '順番待ちから', status };
   }
 
   /** 複数人対戦の、子1人ぶんの行(キャラ・名前・役・投げた目・勝ち負け)。 */
@@ -510,7 +514,7 @@
       if (lobby) { status = lobby.status; if (lobby.center) center = `<div class="vs">${esc(lobby.center)}</div>`; }
       else if (st.phase === 'parent') status = (m.round > 1 && m.parent.throws.length === 0 ? `引き分け → もう一度! (${m.round}${m.tour ? '回目' : '回戦'}) ` : '') + (pu === HOST ? '親' : `${P.name} さん(親)`) + `の番(${m.parent.throws.length + 1}/${L.MAX_THROWS}投)`;
       else if (st.phase === 'child') status = `${turn ? card(turn.uid, room).name : childName} さんの番(${(turn ? m.kids[turn.uid].throws.length : 0) + 1}/${L.MAX_THROWS}投)`;
-      else if (st.phase === 'result' && st.result) {
+      else if (st.phase === 'result' && st.result && m) {
         const res = st.result;
         const sum = multi ? W.multiSummary(res, P.name, settings, { kidsLabel: pu === HOST ? '挑戦者' : '子' }) : W.resultSummary(res, { host: P.name, child: childName }, settings);
         center = `<div class="win-name">${esc(sum.headline)}</div><div class="why">${esc(sum.why)}</div>`;
@@ -665,7 +669,7 @@
     // 先に振る人(親)を選ぶ: 次の対戦(ロビー)と、もう一回(結果)の顔ぶれ
     $('lineup').hidden = playing || !plan;
     if (plan) {
-      const first = planParent(plan);
+      const first = planParent(plan, room);
       const label = plan.kind === 'again' ? 'もう一回するときに先に振る人(親)' : plan.kind === 'tour' ? `次の試合(${L.tourRoundName(tour, plan.r)})で先に振る人(親)` : '先に振る人(親)';
       setHtml($('lineup'), `<span>${label} <small>名前をタップで変える</small></span>` + plan.ids.map((id) => `<button type="button" class="btn tbtn chip" data-first="${esc(id)}" aria-pressed="${id === first}">${id === first ? '🎲 ' : ''}${esc(card(id, room).name)}<small>${id === first ? '先攻(親)' : '後攻'}</small></button>`).join(''));
     }
@@ -931,7 +935,8 @@
     const me = (room.players || {})[backend.uid] || {};
     stage.showWaiting({ name: me.hidden ? '？？？' : (me.name || 'あなた'), char: me.char, color: colorFor(backend.uid) });
     $('stage-overlay').hidden = false;
-    await backend.set(`rooms/${code}/actions/${backend.uid}`, { type: 'roll', at: backend.serverTimestamp() });
+    // at には「押したときの場面の番号(state.seq)」を入れる。親機は、場面が進んだあとに届いた古い要求を捨てられる
+    await backend.set(`rooms/${code}/actions/${backend.uid}`, { type: 'roll', at: reqStateSeq });
     setTimeout(() => {
       if (!rollRequested || !room || room.state.seq !== reqStateSeq) return; // もう処理された
       rollRequested = false;
@@ -1105,7 +1110,7 @@
     const st = plan.kind === 'tour' ? L.startTourMatch(cur, parent) : L.startMatch(cur, plan.ids.filter((id) => id !== parent), { parent });
     const upd = { state: st };
     for (const id of plan.ids) if (id !== HOST) upd[`queue/${id}`] = null; // 列からの削除と対戦開始を1回で
-    firstPick = null; // 選んだ「先に振る人」は、この対戦だけ
+    upd['settings/pick'] = null; // 選んだ「先に振る人」は、この対戦だけ
     await backend.update(`rooms/${code}`, upd);
   }
   /** トーナメントを始める: 並んでいる人(と、出るなら配信者)の並びを混ぜて表を作る。出る人は列から外す。 */
@@ -1116,22 +1121,21 @@
     if (ids.length < 2) return;
     const upd = { state: L.startTour(cur, ids, Math.random) };
     for (const id of ids) if (id !== HOST) upd[`queue/${id}`] = null;
-    firstPick = null;
+    upd['settings/pick'] = null;
     await backend.update(`rooms/${code}`, upd);
   }
   /** トーナメントを終える(途中でやめるときも同じ)。点数や勝敗は残る。 */
   async function hostEndTour() {
     const cur = room.state;
     if (!cur.tour || cur.phase === 'parent' || cur.phase === 'child') return;
-    firstPick = null;
-    await writeState(L.endTour(cur));
+    await backend.update(`rooms/${code}`, { state: L.endTour(cur), 'settings/pick': null });
   }
   /** 全員の点数を持ち点に戻し、勝敗・飲みを 0 にする(1 回の書き込みで)。 */
   async function hostResetScores() {
     const cur = room.state;
     if (cur.phase === 'parent' || cur.phase === 'child') return;
     const start = startPts(room.settings);
-    const upd = { state: L.resetScores(cur, start) };
+    const upd = { state: L.resetScores(cur, start), 'settings/pick': null };
     for (const uid of Object.keys(room.players || {})) {
       upd[`players/${uid}/points`] = start;
       upd[`players/${uid}/wins`] = 0;
@@ -1186,7 +1190,10 @@
     let threw = false;
     for (const [uid, a] of Object.entries(room.actions)) {
       const turn = L.turnOf(room.state);
-      const isTurn = !threw && uid !== HOST && a && a.type === 'roll' && !!turn && turn.uid === uid;
+      // at が小さい数なら「押したときの場面の番号」。いまの場面と違えば、押したあとに場面が進んでいる(例: 「代わりに振る」が先に入った)ので捨てる。
+      // 前の版のスマホは時刻(大きい数)を入れてくるので、そのまま受け付ける
+      const stale = !!a && Number.isFinite(a.at) && a.at < 1e9 && a.at !== room.state.seq;
+      const isTurn = !threw && uid !== HOST && a && a.type === 'roll' && !stale && !!turn && turn.uid === uid;
       await backend.remove(`rooms/${code}/actions/${uid}`);
       if (isTurn) { await hostThrow(uid); threw = true; }
     }
@@ -1252,7 +1259,7 @@
   renderMute();
   $('start-match').addEventListener('click', () => { // 次の顔ぶれで始める(トーナメント中は表の次の試合)
     $('start-match').hidden = true;
-    hostDo(() => { const plan = room.state.phase === 'lobby' ? nextPlan(room) : null; if (plan) return hostStartMatch(plan, planParent(plan)); });
+    hostDo(() => { const plan = room.state.phase === 'lobby' ? nextPlan(room) : null; if (plan) return hostStartMatch(plan, planParent(plan, room)); });
   });
   $('host-roll').addEventListener('click', () => { $('host-roll').hidden = true; hostDo(() => hostThrow(HOST)); });
   $('roll-for-child').addEventListener('click', () => { // 押した時点の「番の人」と場面を覚えておき、その人のその投げにだけ使う
@@ -1261,14 +1268,14 @@
     const atSeq = room ? room.state.seq : undefined;
     if (turn && turn.uid !== HOST) hostDo(() => hostThrow(turn.uid, atSeq));
   });
-  $('next-match').addEventListener('click', () => hostDo(() => writeState(L.nextMatch(room.state))));
+  $('next-match').addEventListener('click', () => hostDo(() => backend.update(`rooms/${code}`, { state: L.nextMatch(room.state), 'settings/pick': null }))); // 選んでいた「先に振る人」も忘れる
   $('reset-scores').addEventListener('click', () => {
     if (!confirm('全員の点数を持ち点に戻し、勝敗と飲んだ数も 0 にします。よろしいですか?(対戦の記録は残ります)')) return;
     hostDo(hostResetScores);
   });
   $('rematch').addEventListener('click', () => hostDo(() => { // 同じ人(同じメンバー)ともう一回。いなくなった人・ブロックした人は外す
     const plan = room.state.phase === 'result' ? rematchPlan(room) : null;
-    if (plan) return hostStartMatch(plan, planParent(plan));
+    if (plan) return hostStartMatch(plan, planParent(plan, room));
   }));
   const saveSettings = (obj) => backend.update(`rooms/${code}/settings`, obj).catch((e) => alert('変更できませんでした: ' + SY.explainError(e)));
   $('table-pick').addEventListener('click', (ev) => { // 一度に対決する人数を変える(次の「対決スタート」から)。リスナー同士の人数は別に覚える
@@ -1281,8 +1288,7 @@
     const btn = ev.target.closest('[data-vs]'); if (!btn || !code || !room) return;
     const st = room.state;
     if (st.phase === 'parent' || st.phase === 'child' || st.tour || !L.VS_MODES.includes(btn.dataset.vs)) return;
-    firstPick = null;
-    saveSettings({ vs: btn.dataset.vs });
+    saveSettings({ vs: btn.dataset.vs, pick: null });
   });
   $('tour-setup').addEventListener('click', (ev) => { // トーナメントに配信者も出るか
     const btn = ev.target.closest('[data-tourhost]'); if (!btn || !code) return;
@@ -1293,10 +1299,10 @@
     const st = room.state;
     const plan = st.phase === 'lobby' ? nextPlan(room) : st.phase === 'result' ? rematchPlan(room) : null;
     if (!plan || !plan.ids.includes(btn.dataset.first)) return;
-    firstPick = btn.dataset.first;
-    // 配信者 対 リスナーでは「配信者が先か、挑戦者が先か」を次からの既定として覚える
-    if (plan.kind === 'host') saveSettings({ first: firstPick === HOST ? 'host' : 'guest' });
-    renderHostControls();
+    const id = btn.dataset.first;
+    // 選んだ人は settings.pick に入れる(みんなの画面の「次の対決」にも出る)。
+    // 配信者 対 リスナーでは「配信者が先か、挑戦者が先か」を次からの既定としても覚える
+    saveSettings(plan.kind === 'host' ? { pick: id, first: id === HOST ? 'host' : 'guest' } : { pick: id });
   });
   $('tour-start').addEventListener('click', () => { $('tour-start').hidden = true; hostDo(hostStartTour); });
   $('tour-end').addEventListener('click', () => {
