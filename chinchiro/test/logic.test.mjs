@@ -436,3 +436,205 @@ test('normalizeState: 前の版の形(childUid / child)を読め、同期で欠�
   res.result.rows = { 0: res.result.rows[0], 1: res.result.rows[1] };
   assert.equal(L.resultRows(L.normalizeState(res).result).length, 2);
 });
+
+// ---------- 親(先に振る人)を選ぶ・リスナー同士 ----------
+test('対戦の形と卓の人数: 設定が無ければ「配信者 対 リスナー・4人まで」。リスナー同士は別に覚え、無ければ1対1', () => {
+  assert.equal(L.vsMode(null), 'host');
+  assert.equal(L.vsMode({ vs: 'guest' }), 'guest');
+  assert.equal(L.vsMode({ vs: 'tour' }), 'tour');
+  assert.equal(L.vsMode({ vs: 'xxx' }), 'host');
+  assert.equal(L.tableSize({ vs: 'guest' }), 1);
+  assert.equal(L.tableSize({ vs: 'guest', gtable: 3, table: 2 }), 3);
+  assert.equal(L.tableSize({ vs: 'host', gtable: 3, table: 2 }), 2);
+  assert.equal(L.tableSize({ vs: 'guest', gtable: 9 }), 1);
+  assert.equal(L.HOST, 'host');
+});
+
+test('先攻を選ぶ: リスナーを親にすると、そのリスナーが先に振り、配信者は子として後から振る', () => {
+  let s = L.startMatch(L.createState(), ['host'], { parent: 'kid1' });
+  assert.deepEqual(s.match, { uids: ['host'], turn: 0, round: 1, parent: { throws: [], hand: null, done: false }, kids: { host: { throws: [], hand: null, done: false } }, puid: 'kid1' });
+  assert.equal(L.parentOf(s.match), 'kid1');
+  assert.deepEqual(L.turnOf(s), { by: 'parent', uid: 'kid1' });
+  assert.equal(L.canThrow(s, 'parent', 'kid1'), true);
+  assert.equal(L.canThrow(s, 'parent', 'host'), false, '親でない人は先に振れない');
+  let r = L.applyThrow(s, 'parent', roll([2, 2, 5]), SETTINGS, 1); // kid1 5の目
+  assert.deepEqual(r.state.lastThrow.uid, 'kid1');
+  assert.deepEqual(L.turnOf(r.state), { by: 'child', uid: 'host' });
+  r = L.applyThrow(r.state, 'child', roll([6, 6, 6]), SETTINGS, 2, { names: { kid1: 'うさ', host: 'おやま' } }); // 配信者 6ゾロ → 配信者(子)の勝ち ×3
+  assert.equal(r.state.phase, 'result');
+  assert.deepEqual([r.result.winner, r.result.mult, r.result.childUid, r.result.parentUid], ['child', 3, 'host', 'kid1']);
+  assert.deepEqual(r.state.host, { points: 130, wins: 1, losses: 0, drinks: 0 }, '配信者は子としての増減を受け取る');
+  assert.deepEqual(r.result.deltas.parent, { points: -30, drinks: 3, wins: 0, losses: 1 }, '親(リスナー)ぶんは親機が players に書く');
+  const e = r.state.log[0];
+  assert.deepEqual([e.uid, e.name, e.pu, e.pn, e.w, e.pt], ['host', 'おやま', 'kid1', 'うさ', 'child', -30]);
+  assert.equal(L.turnOf(r.state), null);
+  // 親が配信者のときは今までどおり(puid も parentUid も付かない)
+  const h = L.startMatch(L.createState(), ['kid1'], { parent: 'host' });
+  assert.equal(h.match.puid, undefined);
+  assert.deepEqual(L.turnOf(h), { by: 'parent', uid: 'host' });
+  assert.equal(L.applyThrow(h, 'parent', roll([2, 2, 5]), SETTINGS).state.lastThrow.uid, undefined);
+});
+
+test('リスナー同士: 配信者の成績は動かず、親(リスナー)対 子(リスナー)で勝負が決まる。親は子の並びに入らない', () => {
+  let s = L.startMatch(L.createState(), ['a', 'b', 'c'], { parent: 'a' });
+  assert.deepEqual(s.match.uids, ['b', 'c']);
+  assert.equal(s.match.puid, 'a');
+  s = L.applyThrow(s, 'parent', roll([4, 4, 6]), SETTINGS, 1).state; // a 6の目
+  let r = L.applyThrow(s, 'child', roll([1, 2, 3]), SETTINGS, 2, { names: { a: 'あ', b: 'い', c: 'う' } }); // b ヒフミ → a の勝ち ×2
+  assert.deepEqual([r.settled[0].parentUid, r.settled[0].childUid, r.settled[0].winner, r.settled[0].mult], ['a', 'b', 'parent', 2]);
+  r = L.applyThrow(r.state, 'child', roll([5, 5, 5]), SETTINGS, 3, { names: { a: 'あ', b: 'い', c: 'う' } }); // c 5ゾロ → c の勝ち ×3
+  assert.equal(r.state.phase, 'result');
+  assert.equal(r.result.multi, true);
+  assert.equal(r.result.parentUid, 'a');
+  assert.deepEqual(r.result.deltas.parent, { points: -10, drinks: 3, wins: 1, losses: 1 });
+  assert.deepEqual(r.state.host, { points: 100, wins: 0, losses: 0, drinks: 0 }, '配信者は出ていないので動かない');
+  assert.deepEqual(r.state.log.map((e) => [e.pu, e.pn, e.uid, e.w]), [['a', 'あ', 'c', 'child'], ['a', 'あ', 'b', 'parent']]);
+  // 親が負け役なら、子は全員振らずに勝ち(リスナーが親でも同じ)
+  const lose = L.applyThrow(L.startMatch(L.createState(), ['b', 'c'], { parent: 'a' }), 'parent', roll([1, 2, 3]), SETTINGS, 1);
+  assert.deepEqual(lose.settled.map((x) => [x.parentUid, x.childUid, x.winner, x.mult]), [['a', 'b', 'child', 2], ['a', 'c', 'child', 2]]);
+  // 1対1の引き分けは、リスナー同士でも両方もう一度(親はそのまま)
+  let d = L.startMatch(L.createState(), ['b'], { parent: 'a' });
+  d = L.applyThrow(d, 'parent', roll([2, 2, 5]), SETTINGS).state;
+  d = L.applyThrow(d, 'child', roll([4, 4, 5]), SETTINGS).state;
+  assert.equal(d.phase, 'parent'); assert.equal(d.match.round, 2); assert.equal(d.match.puid, 'a');
+  assert.deepEqual(L.turnOf(d), { by: 'parent', uid: 'a' });
+});
+
+test('戦歴: 誰が誰に何勝何敗かを state.vs に数える(引き分けは数えない)。点数リセットで消える', () => {
+  let s = L.startMatch(L.createState(), ['b'], { parent: 'a' });
+  s = L.applyThrow(s, 'parent', roll([4, 4, 6]), SETTINGS).state;
+  s = L.applyThrow(s, 'child', roll([1, 2, 3]), SETTINGS).state; // a の勝ち
+  assert.deepEqual(L.versus(s.vs, 'a', 'b'), { w: 1, l: 0 });
+  assert.deepEqual(L.versus(s.vs, 'b', 'a'), { w: 0, l: 1 }, '逆から見ると勝ち負けが入れ替わる');
+  s = L.startMatch(s, ['a'], { parent: 'b' }); // 先攻を入れ替えても同じ2人の戦歴に足される
+  s = L.applyThrow(s, 'parent', roll([4, 4, 6]), SETTINGS).state;
+  s = L.applyThrow(s, 'child', roll([1, 2, 3]), SETTINGS).state; // b の勝ち
+  assert.deepEqual(L.versus(s.vs, 'a', 'b'), { w: 1, l: 1 });
+  s = L.startMatch(s, ['a']); // 配信者(親)対 a → a の勝ち
+  s = L.applyThrow(s, 'parent', roll([1, 2, 3]), SETTINGS).state;
+  assert.deepEqual(L.versus(s.vs, 'host', 'a'), { w: 0, l: 1 });
+  assert.deepEqual(L.versus(s.vs, 'a', 'host'), { w: 1, l: 0 });
+  assert.deepEqual(L.versus(s.vs, 'x', 'y'), { w: 0, l: 0 });
+  assert.deepEqual(L.versus(undefined, 'x', 'y'), { w: 0, l: 0 });
+  assert.equal(L.versusPairs(s.vs).length, 2);
+  assert.deepEqual(L.versusPairs(null), []);
+  // 複数人の引き分けは数えない
+  let m = L.startMatch(L.createState(), ['a', 'b']);
+  m = L.applyThrow(m, 'parent', roll([2, 2, 5]), SETTINGS).state;
+  m = L.applyThrow(m, 'child', roll([4, 4, 5]), SETTINGS).state;
+  assert.equal(m.vs, undefined);
+  // 点数リセットで戦歴も 0 から
+  assert.equal(L.resetScores(s, 100).vs, undefined);
+  // 同期で読み戻しても壊れない(vs が壊れた値なら捨てる)
+  assert.equal(L.normalizeState({ ...s, vs: 'x' }).vs, undefined);
+  assert.deepEqual(L.normalizeState(JSON.parse(JSON.stringify(s))).vs, s.vs);
+});
+
+test('戦歴: 前の版の部屋(vs が無い)は、最初の決着のときに、それまでの配信者の戦歴を引き継ぐ', () => {
+  let s = L.startMatch(L.createState(), ['a']);
+  s = L.applyThrow(s, 'parent', roll([4, 4, 6]), SETTINGS).state;
+  const legacyVs = { a: { w: 2, l: 1 }, zzz: { w: 0, l: 3 }, none: { w: 0, l: 0 }, bad: null };
+  s = L.applyThrow(s, 'child', roll([1, 2, 3]), SETTINGS, 1, { legacyVs }).state; // 配信者の勝ち
+  assert.deepEqual(L.versus(s.vs, 'host', 'a'), { w: 3, l: 1 });
+  assert.deepEqual(L.versus(s.vs, 'host', 'zzz'), { w: 0, l: 3 });
+  assert.deepEqual(L.versus(s.vs, 'zzz', 'host'), { w: 3, l: 0 });
+  assert.equal(L.versusPairs(s.vs).length, 2);
+  // もう vs がある部屋では引き継ぎ直さない
+  let t = L.startMatch(s, ['a']);
+  t = L.applyThrow(t, 'parent', roll([1, 2, 3]), SETTINGS, 2, { legacyVs: { a: { w: 99, l: 99 } } }).state;
+  assert.deepEqual(L.versus(t.vs, 'host', 'a'), { w: 3, l: 2 });
+});
+
+// ---------- トーナメント ----------
+test('トーナメント表: 4人・8人はそのまま、5人は3人が不戦勝で2回戦へ、2人は決勝だけ', () => {
+  const t4 = L.createTour(['a', 'b', 'c', 'd']);
+  assert.deepEqual(t4.rounds, [[{ a: 'a', b: 'c', w: '' }, { a: 'b', b: 'd', w: '' }], [{ a: '', b: '', w: '' }]]);
+  assert.equal(t4.champ, '');
+  assert.deepEqual(L.tourNext(t4), { r: 0, i: 0 });
+  assert.equal(L.tourRoundName(t4, 0), '準決勝'); assert.equal(L.tourRoundName(t4, 1), '決勝');
+  const t8 = L.createTour(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.deepEqual(t8.rounds.map((r) => r.length), [4, 2, 1]);
+  assert.deepEqual([0, 1, 2].map((r) => L.tourRoundName(t8, r)), ['1回戦', '準決勝', '決勝']);
+  const t5 = L.createTour(['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(t5.rounds[0], [{ a: 'a', b: 'e', w: '' }, { a: 'b', b: '', w: 'b', bye: true }, { a: 'c', b: '', w: 'c', bye: true }, { a: 'd', b: '', w: 'd', bye: true }]);
+  assert.deepEqual(t5.rounds[1], [{ a: '', b: 'b', w: '' }, { a: 'c', b: 'd', w: '' }], '不戦勝の人は2回戦の席に入っている');
+  assert.deepEqual(L.tourNext(t5), { r: 0, i: 0 }, '早い回戦の試合から');
+  const t2 = L.createTour(['a', 'b']);
+  assert.deepEqual(t2.rounds, [[{ a: 'a', b: 'b', w: '' }]]);
+  assert.equal(L.tourRoundName(t2, 0), '決勝');
+  const t3 = L.createTour(['a', 'b', 'c']);
+  assert.deepEqual(t3.rounds, [[{ a: 'a', b: 'c', w: '' }, { a: 'b', b: '', w: 'b', bye: true }], [{ a: '', b: 'b', w: '' }]]);
+  // 重複は1人に、17人目からは入れない、1人では作れない
+  assert.equal(L.createTour(Array.from({ length: 20 }, (_, i) => `p${i}`)).ids.length, 16);
+  assert.deepEqual(L.createTour(['a', 'a', 'b']).ids, ['a', 'b']);
+  assert.throws(() => L.createTour(['a']), /2人/);
+  // rng を渡すと並びが混ざる(同じ人たちのまま)
+  const mixed = L.createTour(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], seeded(3));
+  assert.deepEqual(mixed.ids.slice().sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.notDeepEqual(mixed.ids, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+});
+
+test('トーナメント: 試合ごとに1対1で戦い、勝った人が上がって、最後に優勝が決まる。先攻は選べる', () => {
+  const settings = { mode: 'points', unit: 10 };
+  let s = L.startTour(L.createState(), ['a', 'b', 'c', 'host']);
+  assert.equal(s.phase, 'lobby');
+  assert.deepEqual(s.tour.rounds[0], [{ a: 'a', b: 'c', w: '' }, { a: 'b', b: 'host', w: '' }]);
+  assert.throws(() => L.startMatch(s, ['x']), /トーナメント/, 'トーナメント中はふつうの対戦を始められない');
+  assert.throws(() => L.startTour(s, ['x', 'y']), /始まっています/);
+  // 準決勝1: 先攻は c を選ぶ(表の下の人)
+  s = L.startTourMatch(s, 'c');
+  assert.deepEqual([s.match.puid, s.match.uids, s.match.tour], ['c', ['a'], { r: 0, i: 0 }]);
+  s = L.applyThrow(s, 'parent', roll([2, 2, 5]), settings).state;
+  s = L.applyThrow(s, 'child', roll([4, 4, 5]), settings).state; // 引き分け → もう一度(決着するまで)
+  assert.equal(s.phase, 'parent'); assert.equal(s.tour.rounds[0][0].w, '');
+  s = L.applyThrow(s, 'parent', roll([2, 2, 5]), settings).state;
+  s = L.applyThrow(s, 'child', roll([6, 6, 6]), settings).state; // a(子)の勝ち
+  assert.equal(s.phase, 'result');
+  assert.equal(s.tour.rounds[0][0].w, 'a');
+  assert.equal(s.tour.rounds[1][0].a, 'a');
+  assert.equal(L.tourStatus(s.tour, 'a'), 'in'); assert.equal(L.tourStatus(s.tour, 'c'), 'out'); assert.equal(L.tourStatus(s.tour, 'zzz'), null);
+  // 準決勝2: 先攻を指定しなければ表の上の人(b)。相手は配信者
+  s = L.startTourMatch(L.nextMatch(s));
+  assert.deepEqual([L.parentOf(s.match), s.match.uids, s.match.tour], ['b', ['host'], { r: 0, i: 1 }]);
+  s = L.applyThrow(s, 'parent', roll([1, 2, 3]), settings).state; // b ヒフミ → 配信者の勝ち
+  assert.equal(s.tour.rounds[0][1].w, 'host');
+  assert.deepEqual(s.tour.rounds[1][0], { a: 'a', b: 'host', w: '' });
+  assert.deepEqual(L.tourNext(s.tour), { r: 1, i: 0 });
+  assert.equal(s.host.points, 120);
+  // 決勝: 配信者が先攻
+  s = L.startTourMatch(L.nextMatch(s), 'host');
+  assert.equal(s.match.puid, undefined, '配信者が親のときは puid を持たない');
+  assert.deepEqual(s.match.uids, ['a']);
+  s = L.applyThrow(s, 'parent', roll([4, 4, 6]), settings).state;
+  s = L.applyThrow(s, 'child', roll([5, 5, 5]), settings).state; // a の勝ち
+  assert.equal(s.tour.champ, 'a');
+  assert.equal(L.tourStatus(s.tour, 'a'), 'champ'); assert.equal(L.tourStatus(s.tour, 'host'), 'out');
+  assert.equal(L.tourNext(s.tour), null);
+  assert.throws(() => L.startTourMatch(L.nextMatch(s)), /次の試合/);
+  // 終える: 表が消えて、ふつうの対戦に戻れる
+  const e = L.endTour(L.nextMatch(s));
+  assert.equal(e.tour, undefined); assert.equal(e.phase, 'lobby');
+  assert.equal(L.startMatch(e, ['x']).phase, 'parent');
+  // 優勝が決まったあとは、終える前でも次のトーナメントを始められる
+  assert.equal(L.startTour(L.nextMatch(s), ['x', 'y']).tour.champ, '');
+});
+
+test('トーナメント: 対戦中は始める・終えるができない。同期で欠けた表(空文字・番号つきの並び)も読み戻せる', () => {
+  let s = L.startTour(L.createState(), ['a', 'b', 'c']);
+  const m = L.startTourMatch(s);
+  assert.throws(() => L.endTour(m), /対戦中/);
+  assert.throws(() => L.startTour(m, ['x', 'y']), /対戦中/);
+  // Firebase は空配列と null を保存せず、配列は番号つきの形で返ることがある
+  const stripped = JSON.parse(JSON.stringify(m), (k, v) => (v === null || (Array.isArray(v) && v.length === 0) ? undefined : v));
+  stripped.tour.rounds = { 0: { 0: stripped.tour.rounds[0][0], 1: stripped.tour.rounds[0][1] }, 1: { 0: stripped.tour.rounds[1][0] } };
+  stripped.tour.ids = { 0: 'a', 1: 'b', 2: 'c' };
+  assert.deepEqual(L.normalizeState(stripped), m);
+  const r = L.applyThrow(stripped, 'parent', roll([1, 2, 3]), { mode: 'points', unit: 10 }); // a ヒフミ → c の勝ち
+  assert.equal(r.state.tour.rounds[0][0].w, 'c');
+  assert.deepEqual(r.state.tour.rounds[1][0], { a: 'c', b: 'b', w: '' });
+  // 表として読めないものは捨てる。表が無い状態は今までと同じ形
+  assert.equal(L.normalizeState({ seq: 1, phase: 'lobby', tour: { rounds: [] } }).tour, undefined);
+  assert.equal(L.normalizeState({ seq: 1, phase: 'lobby', tour: 'x' }).tour, undefined);
+  assert.equal('tour' in L.normalizeState(undefined), false);
+  assert.deepEqual(L.normalizeState(undefined), L.createState());
+});

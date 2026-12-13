@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#4fb8ff">
 <title>チンチロ対決</title>
-<link rel="stylesheet" href="style.css?v=ce38c23752">
+<link rel="stylesheet" href="style.css?v=55daa9f622">
 </head>
 <body>
 <div class="clouds" aria-hidden="true"></div>
@@ -34,7 +34,7 @@
   </div>
   <h2>一度に対決する人数(あとから変えられる)</h2>
   <div class="choices" id="table-choices"></div>
-  <p class="hint-text table-hint">2人以上にすると、順番待ちの先頭からその人数までが同じ卓に着き、親(あなた)と同時に勝負します。</p>
+  <p class="hint-text table-hint">2人以上にすると、順番待ちの先頭からその人数までが同じ卓に着き、親(あなた)と同時に勝負します。<br>リスナー同士の対決・トーナメント・先に振る人(先攻)は、部屋を作ったあとの画面で選べます。</p>
   <h2>勝ち負けで動くもの</h2>
   <div class="choices three" id="mode-choices"></div>
   <h2>持ち点(点数モード)</h2>
@@ -76,13 +76,21 @@
   <div class="host-main">
     <div>
       <div class="arena panel" data-ref="arena"></div>
+      <div class="bracket panel" data-ref="bracket" hidden></div>
       <div class="legend panel" data-ref="legend"></div>
+      <div class="setup panel" id="match-setup" hidden>
+        <div class="setup-row" id="mode-pick"></div>
+        <div class="setup-row" id="tour-setup" hidden></div>
+        <div class="setup-row" id="lineup" hidden></div>
+      </div>
       <div class="controls" id="host-controls">
         <button id="start-match" class="btn btn-primary" hidden>対決スタート</button>
+        <button id="tour-start" class="btn btn-primary" hidden>トーナメント開始</button>
         <button id="host-roll" class="btn btn-primary" hidden>🎲 振る</button>
         <button id="roll-for-child" class="btn" hidden>代わりに振る</button>
         <button id="next-match" class="btn btn-primary" hidden>次の挑戦者</button>
         <button id="rematch" class="btn" hidden>同じ人ともう一回</button>
+        <button id="tour-end" class="btn" hidden>トーナメントを終える</button>
       </div>
     </div>
     <div class="side">
@@ -113,6 +121,7 @@
   </div>
   <button id="listener-roll" class="btn btn-primary roll-btn" hidden>🎲 振る</button>
   <div class="arena panel compact" data-ref="arena"></div>
+  <div class="bracket panel compact" data-ref="bracket" hidden></div>
   <div class="controls">
     <button id="requeue" class="btn btn-primary" hidden>もう一回並ぶ</button>
     <button id="leave" class="btn" hidden>列から抜ける</button>
@@ -160,10 +169,10 @@
 
 <script src="firebase-config.js"></script>
 <script src="art.js?v=980ed6a640"></script>
-<script src="logic.js?v=06b0eb4be5"></script>
+<script src="logic.js?v=ed680bc271"></script>
 <script src="sync.js?v=8225da51d5"></script>
-<script src="anim.js?v=fa7c0e2e28"></script>
-<script src="widgets.js?v=d9c92667fe"></script>
-<script src="app.js?v=86354bed79"></script>
+<script src="anim.js?v=6010559b4e"></script>
+<script src="widgets.js?v=b3bb3364aa"></script>
+<script src="app.js?v=3ab95e7e72"></script>
 </body>
 </html>

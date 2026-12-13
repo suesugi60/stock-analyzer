@@ -928,6 +928,7 @@ const ChinchiroAnim = (() => {
       const why = document.createElement('div'); why.className = 'why'; why.textContent = info.why || '';
       const pay = document.createElement('div'); pay.className = 'pay'; pay.textContent = info.pay || '';
       scene.append(head, left, mid, right, why, pay);
+      if (info.note) { const note = document.createElement('div'); note.className = 'note'; note.textContent = info.note; scene.appendChild(note); } // 例: トーナメントで次へ進む人
       el.hud.appendChild(scene);
       const winCard = info.winner === 'parent' ? left : info.winner === 'child' ? right : null;
       const loseCard = info.winner === 'parent' ? right : info.winner === 'child' ? left : null;
@@ -1037,7 +1038,7 @@ const ChinchiroAnim = (() => {
       const card = (f, side, label) => fighterCard(f, side, label);
       const intro = document.createElement('div'); intro.className = 'intro';
       const vs = document.createElement('div'); vs.className = 'vs-burst'; vs.innerHTML = '<span class="vs">VS</span>';
-      const start = document.createElement('div'); start.className = 'start-text'; start.textContent = '対決スタート!';
+      const start = document.createElement('div'); start.className = 'start-text'; start.textContent = opts.startText || '対決スタート!';
       const kids = Array.isArray(child) ? child : [child];
       let right;
       if (kids.length > 1) {
@@ -1061,10 +1062,45 @@ const ChinchiroAnim = (() => {
       root.classList.remove('playing', 'intro-on');
       running = null;
     }
+    /**
+     * トーナメント優勝の場面: トロフィーと優勝者のカード、「優勝!」。タップで飛ばせる。
+     * info = { champion: { name, char, color }, sub }
+     */
+    async function playChampion(info, opts = {}) {
+      reset();
+      el.avatar.hidden = true;
+      el.bubble.textContent = '';
+      root.classList.add('playing', 'intro-on');
+      const run = { anims: [], timers: [], wakers: [], stops: [], skipped: false };
+      running = run;
+      const quick = !!opts.reduced;
+      const scene = document.createElement('div'); scene.className = 'champ-scene';
+      const cup = document.createElement('div'); cup.className = 'cup'; cup.textContent = '🏆';
+      const c = fighterCard(info.champion, 'center', (info && info.sub) || 'トーナメント');
+      const text = document.createElement('div'); text.className = 'champ-text'; text.textContent = '優勝!';
+      scene.append(cup, c, text);
+      el.hud.appendChild(scene);
+      if (quick) { scene.classList.add('show'); await sleep(60); }
+      else {
+        sounds.whoosh();
+        await sleep(450); if (run !== running) return;
+        scene.classList.add('show');
+        fxFlash('gold', 700); fxShake(true); sounds.boom(); sounds.chime('gold');
+        fxParticles(rnd0, 60, ['#ffd93d', '#fff6c2', '#ff9f1c', '#fff'], true);
+        await sleep(900); if (run !== running) return;
+        sounds.chime('rainbow');
+        fxParticles(rnd0, 40, ['#ffd93d', '#ff4d4d', '#3b8cff', '#2ec27e', '#fff'], true);
+        await sleep(2600);
+      }
+      if (run !== running) return;
+      el.hud.innerHTML = '';
+      root.classList.remove('playing', 'intro-on');
+      running = null;
+    }
     const rnd0 = mulberry32(12345); // 登場シーンの粒子用(毎回同じでよい)
 
     root.addEventListener('click', skip);
-    return { play, skip, reset, showWaiting, playIntro, playResult, el };
+    return { play, skip, reset, showWaiting, playIntro, playResult, playChampion, el };
   }
 
   /** 数字を from から to まで動かして見せる(点数のカウントアップ)。 */

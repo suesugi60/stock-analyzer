@@ -58,7 +58,8 @@ const ChinchiroWidgets = (() => {
     const dl = drinkLabel(s);
     const rows = hands().map((h) => `<tr><td>${h.dice ? diceHtml(h.dice) : '<span class="mdice-out">🥣→</span>'}</td><th>${esc(h.name)}</th><td class="mult">${h.weakest ? '最弱' : h.lose ? '負け' : `×${h.mult}`}</td><td class="note">${esc(h.note)}</td></tr>`).join('');
     const table = L.tableSize(s);
-    const room = [table > 1 ? `一度に ${table}人まで対決` : '1人ずつ対決'];
+    const vs = L.vsMode(s);
+    const room = vs === 'tour' ? ['トーナメント(勝ち抜き戦・1対1)'] : vs === 'guest' ? [`リスナー同士(親1人 対 ${table}人まで)`] : [table > 1 ? `一度に ${table}人まで対決` : '1人ずつ対決'];
     if (usePts) room.push(`持ち点 ${L.startPoints(s)}`, `1戦 ${unit}点 × 倍率`);
     if (useDr) room.push(`飲みは ${dl} × 倍率`);
     const ex = [];
@@ -68,9 +69,11 @@ const ChinchiroWidgets = (() => {
 <p class="rules-lead">強い順。勝った側の倍率(または負けた役の罰)ぶん、負けた側が払う。</p>
 <table class="rules-table">${rows}</table>
 <ul class="rules-flow">
-<li>親(配信者)が先に振って役を決める → 子(リスナー)が振る。各${L.MAX_THROWS}投まで。${L.MAX_THROWS}投で役が出なければ「目なし」(いちばん弱い)。</li>
+<li>親が先に振って役を決める → 子が振る。各${L.MAX_THROWS}投まで。${L.MAX_THROWS}投で役が出なければ「目なし」(いちばん弱い)。</li>
+<li>親(先に振る人)は、対決の前に配信者が選ぶ。ふだんは配信者が親。リスナーを親にしたり、リスナー同士で対決したりもできる。</li>
 <li>親が負け役なら子は振らずに勝ち。同じ役は引き分けで、両方もう一度。</li>
 <li>2人以上で同時に対決するとき: 親が役を決めたら、子が順番に振って、1人ずつ親と勝負する。同じ役は引き分け(点は動かない)。</li>
+<li>トーナメント: 1対1の勝ち抜き戦。勝った人が次の試合に進み、最後まで勝った人が優勝。点や飲みはふだんと同じように動く。</li>
 <li>払う倍率は、勝った役の倍率と負けた役の罰(ヒフミ=${L.penaltyMult(L.HIFUMI)})の大きい方。</li>
 </ul>
 <p class="rules-room">この部屋: ${esc(room.join(' ・ '))}</p>
@@ -89,13 +92,21 @@ const ChinchiroWidgets = (() => {
     const side = (x) => (x ? `${diceHtml(x.dice)}<em>${esc(x.hand ? x.hand.label : '目なし')}</em>` : '<em>(振らず)</em>');
     return log.map((e) => {
       const p = Object.hasOwn(players, e.uid) ? players[e.uid] : null;
-      const name = p && p.hidden ? '？？？' : (e.name || 'リスナー');
+      const name = p && p.hidden ? '？？？' : (e.name || (e.uid === L.HOST ? '配信者' : 'リスナー'));
+      // 親: ふだんは配信者(「親」と書く)。リスナーが親のときは、その人の名前
+      const guestParent = typeof e.pu === 'string' && e.pu !== '';
+      const pp = guestParent && Object.hasOwn(players, e.pu) ? players[e.pu] : null;
+      const parent = !guestParent ? '親' : pp && pp.hidden ? '？？？' : (e.pn || 'リスナー');
       const draw = e.w === 'draw';
-      const winner = draw ? '引き分け' : e.w === 'parent' ? '親の勝ち' : `${name}の勝ち`;
-      const pts = usePts ? `<span class="lpt ${e.pt > 0 ? 'plus' : e.pt < 0 ? 'minus' : ''}">${e.pt > 0 ? '+' : ''}${Number(e.pt) || 0}点</span>` : '';
+      const winner = draw ? '引き分け' : e.w === 'parent' ? `${parent}の勝ち` : `${name}の勝ち`;
+      // 点: 配信者が親のときは配信者から見た増減(+/-)。リスナーが親のときは動いた点だけ
+      const pts = !usePts ? '' : guestParent
+        ? `<span class="lpt">${Math.abs(Number(e.pt) || 0)}点</span>`
+        : `<span class="lpt ${e.pt > 0 ? 'plus' : e.pt < 0 ? 'minus' : ''}">${e.pt > 0 ? '+' : ''}${Number(e.pt) || 0}点</span>`;
+      const mine = o.meUid !== undefined && (e.uid === o.meUid || (guestParent && e.pu === o.meUid));
       const dr = useDr && e.dr ? `<span class="ldr">🍺×${Number(e.dr)}</span>` : '';
       const round = e.round > 1 ? `<small>${Number(e.round)}回戦</small>` : '';
-      return `<div class="log-row${e.uid === o.meUid ? ' mine' : ''}"><span class="ln">#${Number(e.n) || ''}</span><span class="lside"><b>親</b>${side(e.p)}</span><span class="lvs">vs</span><span class="lside"><b>${esc(name)}</b>${side(e.c)}</span><span class="lres">→ ${esc(winner)}${draw ? '' : ` ×${Number(e.m) || 1}`}${round}</span>${pts}${dr}</div>`;
+      return `<div class="log-row${mine ? ' mine' : ''}"><span class="ln">#${Number(e.n) || ''}</span><span class="lside"><b>${esc(parent)}</b>${side(e.p)}</span><span class="lvs">vs</span><span class="lside"><b>${esc(name)}</b>${side(e.c)}</span><span class="lres">→ ${esc(winner)}${draw ? '' : ` ×${Number(e.m) || 1}`}${round}</span>${pts}${dr}</div>`;
     }).join('');
   }
 
@@ -152,10 +163,11 @@ const ChinchiroWidgets = (() => {
   }
 
   /**
-   * 複数人対戦の全体の結果を文にする(配信者から見て何勝何敗、合計で何点動いたか)。
+   * 複数人対戦の全体の結果を文にする(親から見て何勝何敗、合計で何点動いたか)。hostName は親の名前(ふだんは配信者)。
+   * opts.kidsLabel: 子の側の呼び名(既定は「挑戦者」。リスナーが親のときは「子」など)。
    * @returns {{ headline: string, why: string, pay: string, kind: 'parent'|'child'|'draw' }}
    */
-  function multiSummary(result, hostName, settings) {
+  function multiSummary(result, hostName, settings, opts = {}) {
     const s = settings && typeof settings === 'object' ? settings : {};
     const mode = s.mode === 'drink' || s.mode === 'both' ? s.mode : 'points';
     const host = hostName || '配信者';
@@ -166,7 +178,7 @@ const ChinchiroWidgets = (() => {
     const ph = (result && result.parentHand) || null;
     let headline = `${host} ${wins}勝${losses}敗${draws ? `${draws}分け` : ''}`;
     if (rows.length && wins === rows.length) headline = `${host} の全勝!`;
-    else if (rows.length && losses === rows.length) headline = '挑戦者 全員の勝ち!';
+    else if (rows.length && losses === rows.length) headline = `${(opts && opts.kidsLabel) || '挑戦者'} 全員の勝ち!`;
     else if (rows.length && draws === rows.length) headline = '全員 引き分け!';
     let why = '';
     if (ph && ph.lose) {
@@ -213,6 +225,75 @@ const ChinchiroWidgets = (() => {
     return wins + losses === 0 ? '' : `${wins}勝${losses}敗`;
   }
 
-  return { esc, dieHtml, diceHtml, throwsHtml, legendHtml, rulesHtml, logHtml, hands, resultSummary, kidOutcome, multiSummary, versusList, versusText };
+  /**
+   * a の b に対する勝ち負け { w, l }。vs(state.vs)があればそこから。
+   * 無ければ前の版の部屋として、配信者が入る組だけ players の勝ち負けから出す(前の版は必ず「配信者 対 リスナー」だった)。
+   */
+  function pairRecord(vs, players, a, b) {
+    if (vs && typeof vs === 'object') return L.versus(vs, a, b);
+    const ps = players && typeof players === 'object' ? players : {};
+    const of = (id) => (Object.hasOwn(ps, id) && ps[id] && typeof ps[id] === 'object' ? ps[id] : {});
+    if (a === L.HOST) return { w: count(of(b).losses), l: count(of(b).wins) };
+    if (b === L.HOST) return { w: count(of(a).wins), l: count(of(a).losses) };
+    return { w: 0, l: 0 };
+  }
+
+  /**
+   * 戦歴の一覧(誰が誰に何勝何敗か)。配信者の組が先、そのあとリスナー同士(それぞれ対戦の多い順 → 名前順)。
+   * 配信者が入る組は必ず a が配信者(配信者から見た勝ち負け)。リスナー同士の組は a(左の人)から見た勝ち負け。
+   * 非表示の人は ？？？、ブロックした人・もういない人が入る組は出さない。
+   * host = { name, char }。
+   * @returns {{ a: string, b: string, aName: string, bName: string, aChar: string, bChar: string, w: number, l: number, games: number, host: boolean }[]}
+   */
+  function versusRows(vs, players, host = {}) {
+    const ps = players && typeof players === 'object' ? players : {};
+    const hostName = (host && host.name) || '配信者';
+    if (!vs || typeof vs !== 'object') { // 前の版の部屋
+      return versusList(ps).map((v) => ({ a: L.HOST, b: v.uid, aName: hostName, bName: v.name, aChar: host && host.char, bChar: v.char, w: v.wins, l: v.losses, games: v.games, host: true }));
+    }
+    const who = (id) => {
+      if (id === L.HOST) return { name: hostName, char: host && host.char };
+      const p = Object.hasOwn(ps, id) ? ps[id] : null;
+      if (!p || typeof p !== 'object' || p.banned) return null;
+      return { name: p.hidden ? '？？？' : (typeof p.name === 'string' && p.name ? p.name : 'リスナー'), char: p.char };
+    };
+    const rows = [];
+    for (const pair of L.versusPairs(vs)) {
+      const flip = pair.b === L.HOST; // 配信者を左に
+      const [a, b, w, l] = flip ? [pair.b, pair.a, pair.l, pair.w] : [pair.a, pair.b, pair.w, pair.l];
+      const A = who(a); const B = who(b);
+      if (!A || !B) continue;
+      rows.push({ a, b, aName: A.name, bName: B.name, aChar: A.char, bChar: B.char, w, l, games: w + l, host: a === L.HOST });
+    }
+    // 配信者の組が先、そのあとリスナー同士。それぞれ対戦の多い順 → 名前順
+    return rows.sort((x, y) => (x.host === y.host ? 0 : x.host ? -1 : 1) || y.games - x.games || x.aName.localeCompare(y.aName, 'ja') || x.bName.localeCompare(y.bName, 'ja') || (x.a + x.b < y.a + y.b ? -1 : 1));
+  }
+
+  /**
+   * トーナメント表。回戦ごとに縦に並べ、右端に優勝。
+   * nameOf(id) は表示する名前(伏せる名前は呼び出し側で ？？？ にしておく)。opts.now = { r, i }: いま・次の試合。opts.me: 自分の id。
+   */
+  function bracketHtml(tour, nameOf, opts = {}) {
+    if (!tour || !Array.isArray(tour.rounds) || !tour.rounds.length) return '';
+    const o = opts || {};
+    const name = (id) => (id ? esc(typeof nameOf === 'function' ? nameOf(id) : id) : '');
+    const slot = (id, cell) => {
+      if (!id) return '<span class="bp tbd">(未定)</span>';
+      const cls = (cell.w ? (cell.w === id ? ' win' : ' lose') : '') + (o.me !== undefined && id === o.me ? ' me' : '');
+      return `<span class="bp${cls}">${name(id)}</span>`;
+    };
+    const cols = tour.rounds.map((round, r) => {
+      const cells = round.map((c, i) => {
+        const now = !!(o.now && o.now.r === r && o.now.i === i);
+        if (c.bye) return `<div class="bmatch bye">${slot(c.a, c)}<span class="bp note">不戦勝</span></div>`;
+        return `<div class="bmatch${now ? ' now' : ''}${c.w ? ' done' : ''}">${slot(c.a, c)}${slot(c.b, c)}</div>`;
+      }).join('');
+      return `<div class="bround"><h4>${esc(L.tourRoundName(tour, r))}</h4><div class="bcells">${cells}</div></div>`;
+    }).join('');
+    const champ = `<div class="bchamp${tour.champ ? ' decided' : ''}${tour.champ && o.me !== undefined && tour.champ === o.me ? ' me' : ''}"><small>優勝</small>${tour.champ ? `🏆 ${name(tour.champ)}` : '🏆 ?'}</div>`;
+    return `<div class="bracket-title">🏆 トーナメント <small>${tour.ids.length}人・勝ち抜き戦</small></div><div class="bracket-rounds">${cols}</div>${champ}`;
+  }
+
+  return { esc, dieHtml, diceHtml, throwsHtml, legendHtml, rulesHtml, logHtml, hands, resultSummary, kidOutcome, multiSummary, versusList, versusText, pairRecord, versusRows, bracketHtml };
 })();
 if (typeof module !== 'undefined') module.exports = ChinchiroWidgets;

@@ -2044,3 +2044,314 @@ test('複数人: 番が来る前に書かれた「振る」要求は、前の人
   assert.equal(room.actions, undefined, '残った要求は捨てる');
   await context.close();
 });
+
+// ---------- 先攻(親)を選ぶ・リスナー同士・トーナメント ----------
+const settingsOf = async (page, code) => (await readRoom(page, code)).settings;
+/** 出目を固定する前に、並びを混ぜる乱数を n 回ぶん「混ぜない値」にする(トーナメント表が並んだ順のままになる)。 */
+const fixNoShuffle = (page, n, seqText) => page.evaluate(([k, txt]) => { const seq = Array(k).fill(0.999).concat(JSON.parse(txt)); Math.random = () => (seq.length ? seq.shift() : 0.5); }, [n, seqText]);
+
+test('先攻を選ぶ: 挑戦者を先攻(親)にすると、挑戦者が先に振り、配信者は後から振る。もう一回のときも選び直せる', async () => {
+  const { host, context, errors, code, kids } = await setupMatch([['うさ', 'kappa']], { name: 'おやま' });
+  const kid = kids[0].page;
+  const uid = await uidOf(kid);
+  // ふだんは配信者が先攻(親)
+  await host.locator('#lineup [data-first="host"][aria-pressed="true"]').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#lineup [data-first]').count(), 2);
+  await host.click(`#lineup [data-first="${uid}"]`);
+  await host.locator(`#lineup [data-first="${uid}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  await pollUntil(async () => (await settingsOf(host, code)).first === 'guest'); // 次からも「挑戦者が先」を覚える
+  await host.locator('#screen-host .arena .fighter.host .fname').filter({ hasText: 'うさ' }).waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([5, 5, 2], [4, 4, 4])); // うさ(親)2の目 → おやま(子)4ゾロ
+  await host.click('#start-match');
+  await kid.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.equal(room.state.match.puid, uid);
+  assert.deepEqual(room.state.match.uids, ['host']);
+  assert.ok((await kid.locator('#my-status').innerText()).includes('あなたの番!(親・先に振る)'));
+  assert.equal(await host.locator('#host-roll').isVisible(), false, '配信者は後攻なので、まだ振れない');
+  assert.ok((await host.locator('#screen-host .arena .status').innerText()).includes('うさ さん(親)の番'));
+  await kid.click('#listener-roll');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await kid.locator('#my-status').filter({ hasText: 'おやま さんが振っています' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await kid.locator('#listener-roll').isVisible(), false);
+  await host.click('#host-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual([room.state.result.winner, room.state.result.mult, room.state.result.childUid, room.state.result.parentUid], ['child', 3, 'host', uid]);
+  assert.deepEqual(room.state.host, { points: 130, wins: 1, losses: 0, drinks: 0 });
+  assert.deepEqual([room.players[uid].points, room.players[uid].wins, room.players[uid].losses], [70, 0, 1]);
+  const center = await host.locator('#screen-host .arena .center').innerText();
+  assert.ok(center.includes('おやま の勝ち') && center.includes('うさ → おやま に 30点'), center);
+  await kid.locator('#my-status').filter({ hasText: 'あなたの負け' }).waitFor({ state: 'visible', ...T });
+  const log = await host.locator('#screen-host [data-ref="log"] .log-row').first().innerText();
+  assert.ok(log.includes('うさ') && log.includes('おやまの勝ち') && log.includes('30点') && !log.includes('親'), log);
+  await kid.locator('#screen-listener [data-ref="log"] .log-row.mine').waitFor({ state: 'visible', ...T });
+  await host.locator('#versus .rank-row2').filter({ hasText: 'うさ' }).filter({ hasText: '1勝0敗' }).waitFor({ state: 'visible', ...T }); // 戦歴は配信者から見た勝ち負け
+  // もう一回: さっきと同じ人が先攻のまま。配信者に変えて始める
+  await host.locator(`#lineup [data-first="${uid}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  await host.click('#lineup [data-first="host"]');
+  await host.locator('#lineup [data-first="host"][aria-pressed="true"]').waitFor({ state: 'visible', ...T });
+  await host.click('#rematch');
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.equal(room.state.match.puid, undefined, '配信者が親');
+  assert.deepEqual(room.state.match.uids, [uid]);
+  await kid.locator('#my-status').filter({ hasText: '親が振っています' }).waitFor({ state: 'visible', ...T });
+  assert.deepEqual(errors.concat(kids[0].errors), []);
+  await context.close();
+});
+
+test('リスナー同士: 配信者は振らず、リスナーの1人が親になって先に振る。点はリスナーの間で動く', async () => {
+  const { host, context, errors, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni']], { name: 'おやま' });
+  const [a, b] = kids.map((k) => k.page);
+  const [ua, ub] = [await uidOf(a), await uidOf(b)];
+  await host.click('#mode-pick [data-vs="guest"]');
+  await host.locator('#mode-pick [data-vs="guest"][aria-pressed="true"]').waitFor({ state: 'visible', ...T });
+  assert.equal((await settingsOf(host, code)).vs, 'guest');
+  // 次の対決: 先頭の2人。先に並んだ うさ が先攻(親)。たろ に変える
+  await host.locator(`#lineup [data-first="${ua}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#lineup [data-first]').count(), 2);
+  assert.equal(await host.locator('#lineup [data-first="host"]').count(), 0, '配信者は出ない');
+  assert.equal(await host.locator('#start-match').innerText(), '対決スタート');
+  await a.locator('#my-status').filter({ hasText: '次の対決に入ります' }).waitFor({ state: 'visible', ...T });
+  assert.ok((await a.locator('#screen-listener [data-ref="table-note"]').innerText()).includes('リスナー同士'));
+  await host.click(`#lineup [data-first="${ub}"]`);
+  await host.locator(`#lineup [data-first="${ub}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([4, 4, 6], [1, 2, 3])); // たろ(親)6の目 → うさ ヒフミ
+  await host.click('#start-match');
+  await b.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.equal(room.state.match.puid, ub);
+  assert.deepEqual(room.state.match.uids, [ua]);
+  assert.equal(room.queue, undefined, '2人とも列から外れる');
+  assert.ok((await b.locator('#my-status').innerText()).includes('あなたの番!(親・先に振る)'));
+  await a.locator('#my-status').filter({ hasText: 'たろ さん(親)が振っています' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#host-roll').isVisible(), false, '配信者は振らない');
+  assert.equal(await host.locator('#screen-host .arena .fighter.host .fname').innerText(), 'たろ');
+  assert.equal(await host.locator('#screen-host .arena .fighter.child .fname').innerText(), 'うさ');
+  await b.click('#listener-roll');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await b.locator('#my-status').filter({ hasText: 'うさ さんが振っています' }).waitFor({ state: 'visible', ...T });
+  await a.click('#listener-roll');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual([room.state.result.winner, room.state.result.mult, room.state.result.parentUid, room.state.result.childUid], ['parent', 2, ub, ua]);
+  assert.deepEqual([room.players[ub].points, room.players[ub].wins, room.players[ua].points, room.players[ua].losses], [120, 1, 80, 1]);
+  assert.deepEqual(room.state.host, { points: 100, wins: 0, losses: 0, drinks: 0 }, '配信者の成績は動かない');
+  await b.locator('#my-status').filter({ hasText: 'あなたの勝ち' }).waitFor({ state: 'visible', ...T });
+  await a.locator('#my-status').filter({ hasText: 'あなたの負け' }).waitFor({ state: 'visible', ...T });
+  const center = await host.locator('#screen-host .arena .center').innerText();
+  assert.ok(center.includes('たろ の勝ち') && center.includes('うさ → たろ に 20点') && center.includes('これまで たろ の 1勝0敗'), center);
+  const versus = await host.locator('#versus').innerText();
+  assert.ok(versus.includes('リスナー同士') && versus.includes('1勝0敗') && versus.includes('うさ') && versus.includes('たろ'), versus);
+  await a.locator('#screen-listener [data-ref="log"] .log-row.mine').waitFor({ state: 'visible', ...T });
+  await b.locator('#screen-listener [data-ref="log"] .log-row.mine').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#rematch').innerText(), '同じ人ともう一回');
+  assert.deepEqual(errors.concat(kids[0].errors, kids[1].errors), []);
+  await context.close();
+});
+
+test('リスナー同士: 親1人 対 2人。親が負け役なら2人とも勝ちで、親の点はまとめて動く。親の番でも「代わりに振る」が使える', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa'], ['たろ', 'akaoni'], ['はな', 'kaguya']], {}, '&proxy=300');
+  const [ua, ub, uc] = [await uidOf(kids[0].page), await uidOf(kids[1].page), await uidOf(kids[2].page)];
+  await host.click('#mode-pick [data-vs="guest"]');
+  await host.locator('#table-pick [data-table="1"][aria-pressed="true"]').waitFor({ state: 'visible', ...T }); // リスナー同士は 1対1 から
+  assert.ok((await host.locator('#table-pick').innerText()).includes('親の相手の人数'));
+  await host.click('#table-pick [data-table="2"]');
+  await host.locator('#start-match').filter({ hasText: '親1人 対 2人' }).waitFor({ state: 'visible', ...T });
+  const s = await settingsOf(host, code);
+  assert.deepEqual([s.gtable, s.table], [2, 1], 'リスナー同士の人数は、配信者 対 リスナーの人数とは別に覚える');
+  assert.equal(await host.locator('#lineup [data-first]').count(), 3);
+  await fixDice(host, diceSeq([1, 2, 3])); // うさ(親)ヒフミ
+  await host.click('#start-match');
+  await host.locator('#roll-for-child').waitFor({ state: 'visible', ...T }); // 親(うさ)が振らないので、代わりに振る
+  let room = await readRoom(host, code);
+  assert.deepEqual([room.state.match.puid, room.state.match.uids], [ua, [ub, uc]]);
+  await host.click('#roll-for-child');
+  await host.locator('#next-match').waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual([room.state.lastThrow.by, room.state.lastThrow.uid], ['parent', ua]);
+  assert.deepEqual(room.state.result.rows.map((r) => [r.parentUid, r.childUid, r.winner, r.mult]), [[ua, ub, 'child', 2], [ua, uc, 'child', 2]]);
+  assert.deepEqual([room.players[ua].points, room.players[ua].losses, room.players[ub].points, room.players[uc].points], [60, 2, 120, 120]);
+  assert.equal(room.state.host.points, 100);
+  const center = await host.locator('#screen-host .arena .center').innerText();
+  assert.ok(center.includes('子 全員の勝ち') && center.includes('うさ は') && center.includes('うさ 合計 -40点'), center);
+  await kids[0].page.locator('#my-status').filter({ hasText: 'あなた(親)は 0勝2敗' }).waitFor({ state: 'visible', ...T });
+  await kids[1].page.locator('#my-status').filter({ hasText: 'あなたの勝ち' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#rematch').innerText(), '同じメンバーでもう一回');
+  await context.close();
+});
+
+test('トーナメント: 4人の勝ち抜き戦。試合ごとに先攻を選べて、勝った人が上がり、優勝が決まる', async () => {
+  const { host, context, errors, code, kids } = await setupMatch([['い', 'kappa'], ['ろ', 'akaoni'], ['は', 'kaguya'], ['に', 'inu']], { name: 'おやま' });
+  const u = await Promise.all(kids.map((k) => uidOf(k.page)));
+  await host.click('#mode-pick [data-vs="tour"]');
+  await host.locator('#tour-start').filter({ hasText: '4人' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#table-pick').isVisible(), false, 'トーナメントは1対1なので人数は選ばない');
+  assert.equal(await host.locator('#start-match').isVisible(), false);
+  await kids[0].page.locator('#my-status').filter({ hasText: 'トーナメントに出ます' }).waitFor({ state: 'visible', ...T });
+  // 並んだ順のまま表を作る: 準決勝は い 対 は、ろ 対 に
+  await fixNoShuffle(host, 3, diceSeq([4, 4, 6], [1, 2, 3])); // 出目は試合ごとに決め直す(結果の紙吹雪も乱数を使うため)
+  await host.click('#tour-start');
+  await host.locator('#screen-host [data-ref="bracket"] .bmatch.now').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.deepEqual(room.state.tour.rounds[0].map((c) => [c.a, c.b]), [[u[0], u[2]], [u[1], u[3]]]);
+  assert.equal(room.queue, undefined, '出る人は列から外れる');
+  assert.equal(await host.locator('#mode-pick [data-vs="host"]').isDisabled(), true, 'トーナメント中は対戦の形を変えられない');
+  await kids[0].page.locator('#my-status').filter({ hasText: '次はあなたの試合です' }).waitFor({ state: 'visible', ...T });
+  await kids[1].page.locator('#my-status').filter({ hasText: '自分の試合を待っています' }).waitFor({ state: 'visible', ...T });
+  await kids[1].page.locator('#screen-listener [data-ref="bracket"] .bp.me').first().waitFor({ state: 'visible', ...T });
+  assert.equal(await kids[1].page.locator('#requeue').isVisible(), false, '勝ち残っている間は並び直さない');
+  // 表示専用の画面にも表が出る
+  const stagePage = await context.newPage();
+  await stagePage.goto(`${url}/index.html?mock=1&room=${code}&stage=1&quick=1`);
+  await stagePage.locator('#screen-stage [data-ref="bracket"] .bmatch').first().waitFor({ state: 'visible', ...T });
+  assert.equal(await stagePage.locator('#screen-stage button').count(), 0);
+  // 準決勝1: い(先攻)対 は → い の勝ち
+  assert.equal(await host.locator('#start-match').innerText(), '試合スタート(準決勝)');
+  await host.locator(`#lineup [data-first="${u[0]}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  await host.click('#start-match');
+  await kids[0].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#tour-end').isVisible(), false, '試合中は中止できない');
+  await kids[0].page.click('#listener-roll');
+  await kids[2].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await kids[2].page.click('#listener-roll');
+  await host.locator('#next-match').filter({ hasText: '次の試合へ' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#rematch').isVisible(), false, 'トーナメントの試合は、もう一回しない');
+  assert.ok((await host.locator('#screen-host .arena .tnote').innerText()).includes('い が 決勝へ'));
+  await kids[0].page.locator('#my-status').filter({ hasText: '決勝へ進みます' }).waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.equal(room.state.tour.rounds[0][0].w, u[0]);
+  assert.equal(room.state.tour.rounds[1][0].a, u[0]);
+  assert.deepEqual([room.players[u[0]].points, room.players[u[2]].points], [120, 80], '点はふだんと同じように動く');
+  await host.click('#next-match');
+  await kids[2].page.locator('#my-status').filter({ hasText: 'トーナメント敗退' }).waitFor({ state: 'visible', ...T });
+  await kids[2].page.locator('#requeue').waitFor({ state: 'visible', ...T });
+  // 準決勝2: 先攻を に に変える → に がヒフミで、ろ の勝ち
+  await host.click(`#lineup [data-first="${u[3]}"]`);
+  await host.locator(`#lineup [data-first="${u[3]}"][aria-pressed="true"]`).waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([1, 2, 3]));
+  await host.click('#start-match');
+  await kids[3].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  assert.equal((await readRoom(host, code)).state.match.puid, u[3]);
+  await kids[3].page.click('#listener-roll');
+  await host.locator('#next-match').filter({ hasText: '次の試合へ' }).waitFor({ state: 'visible', ...T });
+  assert.equal((await readRoom(host, code)).state.tour.rounds[0][1].w, u[1]);
+  await host.click('#next-match');
+  // 決勝: い 対 ろ → ろ の優勝
+  await host.locator('#start-match').filter({ hasText: '試合スタート(決勝)' }).waitFor({ state: 'visible', ...T });
+  await fixDice(host, diceSeq([2, 2, 5], [6, 6, 6]));
+  await host.click('#start-match');
+  await kids[0].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await kids[0].page.click('#listener-roll');
+  await kids[1].page.locator('#listener-roll').waitFor({ state: 'visible', ...T });
+  await kids[1].page.click('#listener-roll');
+  await host.locator('#next-match').filter({ hasText: '表にもどる' }).waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.equal(room.state.tour.champ, u[1]);
+  assert.ok((await host.locator('#screen-host .arena .tnote').innerText()).includes('ろ 優勝'));
+  await kids[1].page.locator('#my-status').filter({ hasText: '優勝' }).waitFor({ state: 'visible', ...T });
+  await kids[0].page.locator('#my-status').filter({ hasText: 'あなたの負け' }).waitFor({ state: 'visible', ...T });
+  await host.locator('#screen-host [data-ref="bracket"] .bchamp.decided').filter({ hasText: 'ろ' }).waitFor({ state: 'visible', ...T });
+  await stagePage.locator('#screen-stage [data-ref="bracket"] .bchamp.decided').filter({ hasText: 'ろ' }).waitFor({ state: 'visible', ...T });
+  await host.click('#next-match');
+  await host.locator('#screen-host .arena .status').filter({ hasText: 'ろ の優勝' }).waitFor({ state: 'visible', ...T });
+  await kids[1].page.locator('#my-status').filter({ hasText: '優勝! おめでとう' }).waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#start-match').isVisible(), false);
+  // 終える: 表が消えて、ふつうの対戦に戻れる
+  assert.equal(await host.locator('#tour-end').innerText(), 'トーナメントを終える');
+  await host.click('#tour-end');
+  await pollUntil(async () => (await readRoom(host, code)).state.tour === undefined);
+  await host.locator('#screen-host [data-ref="bracket"]').waitFor({ state: 'hidden', ...T });
+  assert.equal(await host.locator('#mode-pick [data-vs="host"]').isDisabled(), false);
+  await kids[1].page.locator('#requeue').waitFor({ state: 'visible', ...T });
+  assert.deepEqual(errors.concat(...kids.map((k) => k.errors)), []);
+  await context.close();
+});
+
+test('トーナメント: 配信者も出られる。3人なら1人は不戦勝。途中でやめられる', async () => {
+  const { host, context, code, kids } = await setupMatch([['い', 'kappa'], ['ろ', 'akaoni']], { name: 'おやま' });
+  const u = await Promise.all(kids.map((k) => uidOf(k.page)));
+  await host.click('#mode-pick [data-vs="tour"]');
+  await host.locator('#tour-start').filter({ hasText: '2人' }).waitFor({ state: 'visible', ...T });
+  await host.click('#tour-setup [data-tourhost="1"]');
+  await host.locator('#tour-start').filter({ hasText: '3人' }).waitFor({ state: 'visible', ...T });
+  assert.equal((await settingsOf(host, code)).tourHost, true);
+  await fixNoShuffle(host, 2, diceSeq([1, 2, 3]));
+  await host.click('#tour-start');
+  await host.locator('#screen-host [data-ref="bracket"] .bmatch.bye').waitFor({ state: 'visible', ...T });
+  let room = await readRoom(host, code);
+  assert.deepEqual(room.state.tour.rounds[0].map((c) => [c.a, c.b, c.w]), [['host', u[1], ''], [u[0], '', u[0]]], 'い は不戦勝');
+  assert.ok((await host.locator('#screen-host [data-ref="bracket"]').innerText()).includes('不戦勝'));
+  await host.locator('#lineup [data-first="host"][aria-pressed="true"]').waitFor({ state: 'visible', ...T });
+  await host.click('#start-match'); // おやま(先攻)対 ろ → おやま がヒフミ
+  await host.locator('#host-roll').waitFor({ state: 'visible', ...T });
+  await host.click('#host-roll');
+  await host.locator('#next-match').filter({ hasText: '次の試合へ' }).waitFor({ state: 'visible', ...T });
+  room = await readRoom(host, code);
+  assert.deepEqual(room.state.tour.rounds[1][0], { a: u[1], b: u[0], w: '' });
+  await host.click('#next-match');
+  await host.locator('#start-match').filter({ hasText: '試合スタート(決勝)' }).waitFor({ state: 'visible', ...T });
+  // 途中でやめる(確認あり)
+  host.once('dialog', (d) => d.dismiss());
+  await host.click('#tour-end');
+  await host.waitForTimeout(300);
+  assert.ok((await readRoom(host, code)).state.tour, 'キャンセルすると続く');
+  host.once('dialog', (d) => d.accept());
+  await host.click('#tour-end');
+  await pollUntil(async () => (await readRoom(host, code)).state.tour === undefined);
+  room = await readRoom(host, code);
+  assert.equal(room.state.phase, 'lobby');
+  assert.equal(room.state.host.points, 80, 'ここまでの点数は残る');
+  await host.locator('#tour-start').waitFor({ state: 'hidden', ...T }); // 並んでいる人がいないので、まだ始められない
+  await context.close();
+});
+
+test('トーナメント: 決勝の登場シーンに回戦の名前が出て、優勝が決まると優勝の場面が流れる(全端末)', async () => {
+  const { page: host, context, errors } = await newPage(null, 'index.html?mock=1', { width: 1280, height: 720 });
+  const code = await createRoom(host, { name: 'おやま' });
+  const { page: a } = await joinAs(context, code, 'うさ', 'kappa');
+  const { page: b } = await joinAs(context, code, 'たろ', 'akaoni');
+  await host.locator('#queue .queue-row').nth(1).waitFor({ state: 'visible', ...T });
+  await host.click('#mode-pick [data-vs="tour"]');
+  await host.locator('#tour-start').waitFor({ state: 'visible', ...T });
+  await fixNoShuffle(host, 1, diceSeq([1, 2, 3])); // うさ(先攻)がヒフミ → たろ の優勝
+  await host.click('#tour-start');
+  await host.locator('#start-match').filter({ hasText: '決勝' }).waitFor({ state: 'visible', ...T });
+  await host.click('#start-match');
+  await host.locator('#stage-overlay:not([hidden]) .intro').waitFor({ state: 'visible', ...T });
+  assert.equal(await host.locator('#stage .intro .start-text').innerText(), '決勝 スタート!');
+  await a.locator('#listener-roll').waitFor({ state: 'visible', timeout: 15000 });
+  await a.click('#listener-roll');
+  await host.locator('#stage .champ-scene.show').waitFor({ state: 'visible', timeout: 40000 });
+  const scene = await host.locator('#stage .champ-scene').innerText();
+  assert.ok(scene.includes('たろ') && scene.includes('優勝') && scene.includes('2人のトーナメント'), scene);
+  await b.locator('#stage .champ-scene.show').waitFor({ state: 'visible', timeout: 40000 });
+  await host.locator('#stage-overlay[hidden]').waitFor({ state: 'attached', timeout: 15000 });
+  await host.locator('#next-match').filter({ hasText: '表にもどる' }).waitFor({ state: 'visible', ...T });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('戦歴: 前の版の部屋(勝ち負けだけ残っている)でも今までの戦歴が出て、次の決着から新しい形に引き継がれる', async () => {
+  const { host, context, code, kids } = await setupMatch([['うさ', 'kappa']], { name: 'おやま' });
+  const kid = kids[0].page;
+  const uid = await uidOf(kid);
+  await kid.evaluate((c) => { // 前の版で 配信者の 2勝1敗(= うさ の 1勝2敗)
+    const id = sessionStorage.getItem('chinchiro.uid');
+    const db = JSON.parse(localStorage.getItem('chinchiro.mock.db'));
+    Object.assign(db.rooms[c].players[id], { wins: 1, losses: 2, points: 90 });
+    localStorage.setItem('chinchiro.mock.db', JSON.stringify(db));
+    new BroadcastChannel('chinchiro-mock').postMessage({ type: 'change', tree: db });
+  }, code);
+  await host.locator('#versus .rank-row2').filter({ hasText: 'うさ' }).filter({ hasText: '2勝1敗' }).waitFor({ state: 'visible', ...T });
+  await fixDice(host, FIX_PARENT_4ZORO_CHILD_6ME); // 配信者の勝ち
+  await host.click('#start-match');
+  await host.locator('#screen-host [data-ref="arena"] .h2h').filter({ hasText: 'おやま の 2勝1敗' }).waitFor({ state: 'visible', ...T });
+  await playUntilResult(host, kid, code);
+  await host.locator('#versus .rank-row2').filter({ hasText: 'うさ' }).filter({ hasText: '3勝1敗' }).waitFor({ state: 'visible', ...T });
+  const room = await readRoom(host, code);
+  assert.ok(room.state.vs, '新しい形の戦歴ができている');
+  assert.deepEqual([room.players[uid].wins, room.players[uid].losses], [1, 3]);
+  await context.close();
+});

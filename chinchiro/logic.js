@@ -12,10 +12,24 @@ const ChinchiroLogic = (() => {
   const MAX_TABLE = 4;     // 一度に対決できる子(リスナー)の人数の上限
   const DEFAULT_TABLE = 4; // 設定が無い部屋(前からある部屋)もこの人数まで同時に対決できる
 
-  /** 部屋設定の「一度に対決する人数」。1〜MAX_TABLE の整数だけ採用し、それ以外は DEFAULT_TABLE。 */
+  const HOST = 'host';      // 配信者を表す参加者の id(リスナーは自分の uid)
+  const MAX_TOUR = 16;      // トーナメントに出られる人数の上限
+  const VS_MODES = ['host', 'guest', 'tour']; // 対戦の形: 配信者 対 リスナー / リスナー同士 / トーナメント
+
+  /** 部屋設定の「対戦の形」。知らない値・設定の無い部屋は 'host'(配信者 対 リスナー)。 */
+  function vsMode(settings) {
+    const v = settings && settings.vs;
+    return VS_MODES.includes(v) ? v : 'host';
+  }
+
+  /**
+   * 部屋設定の「一度に対決する人数」= 親の相手(子)の人数。1〜MAX_TABLE の整数だけ採用。
+   * 配信者 対 リスナーは settings.table(無ければ DEFAULT_TABLE)、リスナー同士は settings.gtable(無ければ 1 = 1対1)。
+   */
   function tableSize(settings) {
-    const v = settings && settings.table;
-    return Number.isInteger(v) && v >= 1 && v <= MAX_TABLE ? v : DEFAULT_TABLE;
+    const guest = vsMode(settings) === 'guest';
+    const v = settings && (guest ? settings.gtable : settings.table);
+    return Number.isInteger(v) && v >= 1 && v <= MAX_TABLE ? v : guest ? 1 : DEFAULT_TABLE;
   }
 
   /** 部屋設定の持ち点。1〜99999 の整数だけ採用し、それ以外(古い部屋など)は 100。 */
@@ -116,19 +130,28 @@ const ChinchiroLogic = (() => {
       // 子の並び。前の版の形(childUid / child の1人だけ)も読める
       let uids = Array.isArray(m.uids) ? m.uids : m.uids && typeof m.uids === 'object' ? Object.values(m.uids) : null;
       if (!uids) uids = typeof m.childUid === 'string' ? [m.childUid] : [];
-      uids = [...new Set(uids.filter((u) => typeof u === 'string' && u))].slice(0, MAX_TABLE);
+      const puid = typeof m.puid === 'string' && m.puid && m.puid !== HOST ? m.puid : HOST; // 親(省略時は配信者)
+      uids = [...new Set(uids.filter((u) => typeof u === 'string' && u && u !== puid))].slice(0, MAX_TABLE);
       const kidsIn = m.kids && typeof m.kids === 'object' ? m.kids : {};
       const kids = {};
       for (const u of uids) kids[u] = fixSide(Object.hasOwn(kidsIn, u) ? kidsIn[u] : u === m.childUid ? m.child : null);
       st.match = {
         uids, turn: Number.isInteger(m.turn) && m.turn >= 0 && m.turn < uids.length ? m.turn : 0, round: m.round,
         parent: fixSide(m.parent), kids,
+        ...(puid !== HOST ? { puid } : {}),
+        ...(m.tour && Number.isInteger(m.tour.r) && Number.isInteger(m.tour.i) ? { tour: { r: m.tour.r, i: m.tour.i } } : {}),
         ...(m.lastDraw && typeof m.lastDraw === 'object' ? { lastDraw: m.lastDraw } : {}),
       };
     }
     if (st.result && st.result.rows && !Array.isArray(st.result.rows)) st.result.rows = Object.values(st.result.rows);
+    const tour = fixTour(st.tour);
+    if (tour) st.tour = tour; else delete st.tour;
+    if (!st.vs || typeof st.vs !== 'object') delete st.vs;
     return st;
   }
+
+  /** 対戦の親(先に振る人)の id。省略されていれば配信者。 */
+  function parentOf(match) { return match && typeof match.puid === 'string' && match.puid ? match.puid : HOST; }
 
   function fixSide(side) {
     const x = side && typeof side === 'object' ? side : {};
@@ -137,37 +160,52 @@ const ChinchiroLogic = (() => {
 
   function bump(state) { const s = normalizeState(state); s.seq += 1; return s; }
 
-  /** 対戦を始める。who は子の uid(1人)か、その並び(振る順。最大 MAX_TABLE 人)。 */
-  function startMatch(state, who) {
+  /**
+   * 対戦を始める。who は子の id(1人)か、その並び(振る順。最大 MAX_TABLE 人)。
+   * opts.parent: 親(先に振る人)の id。省略時は配信者。リスナーを親にすると、配信者は who に 'host' として入れれば子になる。
+   */
+  function startMatch(state, who, opts = {}) {
+    const cur = normalizeState(state);
+    if (cur.tour && !cur.tour.champ) throw new Error('トーナメント中は、トーナメントの試合だけ始められます');
+    return beginMatch(state, who, opts.parent, null);
+  }
+
+  function beginMatch(state, who, parent, tour) {
     const cur = normalizeState(state);
     if (cur.phase === 'parent' || cur.phase === 'child') throw new Error('対戦中は始められません');
-    const uids = [...new Set((Array.isArray(who) ? who : [who]).filter((u) => typeof u === 'string' && u))].slice(0, MAX_TABLE);
+    const puid = typeof parent === 'string' && parent && parent !== HOST ? parent : HOST;
+    const uids = [...new Set((Array.isArray(who) ? who : [who]).filter((u) => typeof u === 'string' && u && u !== puid))].slice(0, MAX_TABLE);
     if (!uids.length) throw new Error('対戦する相手がいません');
     const s = bump(state);
     s.phase = 'parent';
     s.result = null;
     s.match = { uids, turn: 0, round: 1, parent: emptySide(), kids: Object.fromEntries(uids.map((u) => [u, emptySide()])) };
+    if (puid !== HOST) s.match.puid = puid;
+    if (tour) s.match.tour = tour;
     return s;
   }
 
-  /** いま振る番の子の uid(子の番でなければ null)。 */
+  /** いま振る番の子の id(子の番でなければ null)。 */
   function currentChild(raw) {
     const state = normalizeState(raw);
     const m = state.match;
     return m && state.phase === 'child' && m.uids.length ? m.uids[m.turn] : null;
   }
 
-  /** by が今振れるか。子は uid を渡すと「その人の番か」まで確かめる。 */
-  function canThrow(raw, by, uid) {
+  /** いま振る番の人。{ by: 'parent'|'child', uid: 参加者の id }。誰の番でもなければ null。 */
+  function turnOf(raw) {
     const state = normalizeState(raw);
     const m = state.match;
-    if (!m) return false;
-    if (by === 'parent') return state.phase === 'parent' && !m.parent.done;
-    if (by === 'child') {
-      const cur = state.phase === 'child' && m.uids.length ? m.uids[m.turn] : null;
-      return !!cur && !m.kids[cur].done && (uid === undefined || uid === cur);
-    }
-    return false;
+    if (!m) return null;
+    if (state.phase === 'parent' && !m.parent.done) return { by: 'parent', uid: parentOf(m) };
+    if (state.phase === 'child' && m.uids.length && !m.kids[m.uids[m.turn]].done) return { by: 'child', uid: m.uids[m.turn] };
+    return null;
+  }
+
+  /** by が今振れるか。uid を渡すと「その人の番か」まで確かめる。 */
+  function canThrow(raw, by, uid) {
+    const t = turnOf(raw);
+    return !!t && t.by === by && (uid === undefined || uid === t.uid);
   }
 
   /**
@@ -186,7 +224,9 @@ const ChinchiroLogic = (() => {
     const verdict = verdictFor(match, uid);
     if (!verdict) return null;
     const kid = match.kids[uid];
-    return { winner: verdict.winner, mult: verdict.mult, parentHand: match.parent.hand, childHand: (kid && kid.hand) || null, deltas: resultDeltas(verdict, settings), childUid: uid };
+    const row = { winner: verdict.winner, mult: verdict.mult, parentHand: match.parent.hand, childHand: (kid && kid.hand) || null, deltas: resultDeltas(verdict, settings), childUid: uid };
+    if (parentOf(match) !== HOST) row.parentUid = parentOf(match); // 親が配信者のときは省く(今までの形のまま)
+    return row;
   }
 
   /** 結果を「子ごとの1件」の並びで返す(1対1の結果は1件だけの並びになる)。 */
@@ -206,7 +246,7 @@ const ChinchiroLogic = (() => {
     if (!canThrow(state, by)) throw new Error(`${by} は今振れません`);
     const s = bump(state);
     const m = s.match;
-    const uid = by === 'child' ? m.uids[m.turn] : null;
+    const uid = by === 'child' ? m.uids[m.turn] : parentOf(m) !== HOST ? parentOf(m) : null; // 振った人(配信者が親のときは省く)
     const side = by === 'parent' ? m.parent : m.kids[uid];
     let hand = roll.shonben ? { ...SHONBEN } : evaluate(roll.dice);
     if (!hand && side.throws.length + 1 >= MAX_THROWS) hand = { ...NONE };
@@ -230,7 +270,7 @@ const ChinchiroLogic = (() => {
         m.lastDraw = { parent: m.parent.hand, child: hand }; // 引き分けの結果シーン用
         m.round += 1;
         m.parent = emptySide();
-        m.kids[uid] = emptySide();
+        m.kids[m.uids[0]] = emptySide();
         s.phase = 'parent';
       } else {
         settled = [settle(s, uid, settings, meta, now)];
@@ -241,45 +281,100 @@ const ChinchiroLogic = (() => {
     return { state: s, result, settled };
   }
 
-  /** 子1人との勝負を確定する: 親の成績に足し、対戦の記録に1件入れる。 */
+  /**
+   * 子1人との勝負を確定する: 配信者が親か子なら配信者の成績に足し、相手ごとの戦歴と対戦の記録に1件入れる。
+   * (リスナーの点数は親機が players に書く。返り値の row の deltas.parent が親ぶん、deltas.child が子ぶん)
+   */
   function settle(s, uid, settings, meta = {}, now = Date.now()) {
     const row = rowFor(s.match, uid, settings);
-    const d = row.deltas.parent;
-    s.host.points += d.points;
-    s.host.wins += d.wins;
-    s.host.losses += d.losses;
-    s.host.drinks += d.drinks;
+    const pu = parentOf(s.match);
+    const add = (d) => { s.host.points += d.points; s.host.wins += d.wins; s.host.losses += d.losses; s.host.drinks += d.drinks; };
+    if (pu === HOST) add(row.deltas.parent);
+    if (uid === HOST) add(row.deltas.child);
+    if (row.winner !== 'draw') {
+      if (!s.vs) s.vs = seedVs(meta && meta.legacyVs);
+      addVs(s.vs, pu, uid, row.winner === 'parent');
+    }
     s.log = [logEntry(s, row, meta, now), ...(s.log || [])].slice(0, LOG_MAX);
     return row;
   }
 
-  /** 全員の勝負が決まった: 結果を state.result に入れて結果の場面へ。 */
+  // ---------- 相手ごとの戦歴(誰が誰に何勝何敗か) ----------
+  // state.vs[a][b] = { w, l }: a の b に対する勝ち負け(a < b の向きだけ持つ)。
+  const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  function addVs(vs, a, b, aWon) {
+    const [x, y, xWon] = a < b ? [a, b, aWon] : [b, a, !aWon];
+    if (!vs[x] || typeof vs[x] !== 'object') vs[x] = {};
+    const rec = vs[x][y] && typeof vs[x][y] === 'object' ? vs[x][y] : {};
+    vs[x][y] = { w: count(rec.w) + (xWon ? 1 : 0), l: count(rec.l) + (xWon ? 0 : 1) };
+  }
+  /** 前の版の部屋の戦歴(配信者から見た { uid: { w, l } })を、新しい形の最初の中身にする。 */
+  function seedVs(legacy) {
+    const vs = {};
+    if (!legacy || typeof legacy !== 'object') return vs;
+    for (const [uid, r] of Object.entries(legacy)) {
+      if (!uid || uid === HOST || !r || typeof r !== 'object' || count(r.w) + count(r.l) === 0) continue;
+      const [x, y, w, l] = HOST < uid ? [HOST, uid, count(r.w), count(r.l)] : [uid, HOST, count(r.l), count(r.w)];
+      if (!vs[x]) vs[x] = {};
+      vs[x][y] = { w, l };
+    }
+    return vs;
+  }
+  /** a の b に対する勝ち負け { w, l }(まだ無ければ 0勝0敗)。vs は state.vs。 */
+  function versus(vs, a, b) {
+    const [x, y, flip] = a < b ? [a, b, false] : [b, a, true];
+    const rec = vs && typeof vs === 'object' && vs[x] && typeof vs[x] === 'object' && vs[x][y] && typeof vs[x][y] === 'object' ? vs[x][y] : {};
+    return flip ? { w: count(rec.l), l: count(rec.w) } : { w: count(rec.w), l: count(rec.l) };
+  }
+  /** 戦歴を1件ずつの並びにする: [{ a, b, w, l }](a の b に対する勝ち負け。0勝0敗は入れない)。 */
+  function versusPairs(vs) {
+    const out = [];
+    if (!vs || typeof vs !== 'object') return out;
+    for (const [a, row] of Object.entries(vs)) {
+      if (!row || typeof row !== 'object') continue;
+      for (const [b, rec] of Object.entries(row)) {
+        if (!rec || typeof rec !== 'object') continue;
+        const w = count(rec.w); const l = count(rec.l);
+        if (w + l > 0) out.push({ a, b, w, l });
+      }
+    }
+    return out;
+  }
+
+  /** 全員の勝負が決まった: 結果を state.result に入れて結果の場面へ。トーナメントの試合なら勝った人を表に書く。 */
   function finish(s, settings) {
-    const rows = s.match.uids.map((u) => rowFor(s.match, u, settings));
+    const m = s.match;
+    const rows = m.uids.map((u) => rowFor(m, u, settings));
     let result;
     if (rows.length === 1) result = rows[0];
     else {
       const parent = { points: 0, drinks: 0, wins: 0, losses: 0 };
       for (const r of rows) for (const k of Object.keys(parent)) parent[k] += r.deltas.parent[k];
-      result = { multi: true, parentHand: s.match.parent.hand, rows, deltas: { parent } };
+      result = { multi: true, parentHand: m.parent.hand, rows, deltas: { parent } };
+      if (parentOf(m) !== HOST) result.parentUid = parentOf(m);
+    }
+    if (m.tour && s.tour && rows.length === 1) {
+      const winner = rows[0].winner === 'parent' ? parentOf(m) : rows[0].winner === 'child' ? m.uids[0] : '';
+      if (winner) tourReport(s.tour, m.tour.r, m.tour.i, winner);
     }
     s.result = result;
     s.phase = 'result';
     return result;
   }
 
-  /** 対戦の記録 1 件(小さく保つ: 役は type/value/label だけ、出目は各側の最後の投げ)。 */
+  /** 対戦の記録 1 件(小さく保つ: 役は type/value/label だけ、出目は各側の最後の投げ)。親がリスナーのときだけ pu(親の id)と pn(親の名前)が付く。 */
   function logEntry(s, row, meta, now) {
     const small = (h) => (h ? { type: h.type, value: h.value, label: h.label } : null);
     const last = (side) => (side && side.throws.length ? { dice: side.throws[side.throws.length - 1].dice.slice(), hand: small(side.hand) } : null);
     const loser = row.winner === 'parent' ? row.deltas.child : row.deltas.parent;
     const names = meta && meta.names && typeof meta.names === 'object' ? meta.names : null;
-    const name = names && typeof names[row.childUid] === 'string' ? names[row.childUid] : meta && typeof meta.childName === 'string' ? meta.childName : '';
-    return {
+    const nameOf = (id, fallback) => (names && typeof names[id] === 'string' ? names[id] : fallback);
+    const pu = parentOf(s.match);
+    const e = {
       n: (s.log && s.log[0] ? s.log[0].n : 0) + 1,
       at: now,
       uid: row.childUid,
-      name,
+      name: nameOf(row.childUid, meta && typeof meta.childName === 'string' ? meta.childName : ''),
       round: s.match.round,
       p: last(s.match.parent),
       c: last(s.match.kids[row.childUid]),
@@ -288,6 +383,126 @@ const ChinchiroLogic = (() => {
       pt: row.deltas.parent.points,
       dr: loser.drinks,
     };
+    if (pu !== HOST) { e.pu = pu; e.pn = nameOf(pu, ''); }
+    return e;
+  }
+
+  // ---------- トーナメント(勝ち抜き戦。1試合は1対1) ----------
+  // state.tour = { ids: [出る人の id(表の並び順)], rounds: [[{ a, b, w, bye? }]], champ }
+  // a・b は対戦する2人、w は勝った人。まだ決まっていないところは ''(同期先は null を保存しないので空文字にする)。
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const list = (v) => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.values(v) : []);
+
+  /** 同期先から読み戻した表の欠けを補う。表として読めなければ null。 */
+  function fixTour(t) {
+    if (!t || typeof t !== 'object') return null;
+    const rounds = list(t.rounds).map((r) => list(r).map((c) => {
+      const x = c && typeof c === 'object' ? c : {};
+      return x.bye ? { a: str(x.a), b: str(x.b), w: str(x.w), bye: true } : { a: str(x.a), b: str(x.b), w: str(x.w) };
+    }));
+    if (!rounds.length || !rounds[0].length) return null;
+    return { ids: list(t.ids).filter((x) => typeof x === 'string' && x), rounds, champ: str(t.champ) };
+  }
+
+  /**
+   * 出る人の並びからトーナメント表を作る(2〜MAX_TOUR 人)。rng を渡すと並びを混ぜる。
+   * 人数が 2・4・8・16 でないときは、足りないぶんだけ1回戦が「不戦勝」になる(不戦勝同士は当たらない)。
+   */
+  function createTour(who, rng = null) {
+    let ids = [...new Set((Array.isArray(who) ? who : []).filter((u) => typeof u === 'string' && u))].slice(0, MAX_TOUR);
+    if (ids.length < 2) throw new Error('トーナメントは2人から');
+    if (typeof rng === 'function') { // 並びを混ぜる(Fisher–Yates)
+      ids = ids.slice();
+      for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    }
+    let size = 2;
+    while (size < ids.length) size *= 2;
+    const half = size / 2;
+    const rounds = [];
+    rounds.push(Array.from({ length: half }, (_, i) => {
+      const b = i < ids.length - half ? ids[half + i] : '';
+      return b ? { a: ids[i], b, w: '' } : { a: ids[i], b: '', w: '', bye: true };
+    }));
+    for (let n = half / 2; n >= 1; n /= 2) rounds.push(Array.from({ length: n }, () => ({ a: '', b: '', w: '' })));
+    const tour = { ids, rounds, champ: '' };
+    rounds[0].forEach((c, i) => { if (c.bye) tourReport(tour, 0, i, c.a); });
+    return tour;
+  }
+
+  /** r 回戦の i 試合目の勝者を書き、次の回戦の席(決勝なら優勝)に進める。 */
+  function tourReport(tour, r, i, winner) {
+    const cell = tour.rounds[r] && tour.rounds[r][i];
+    if (!cell) return;
+    cell.w = winner;
+    if (r + 1 < tour.rounds.length) {
+      const next = tour.rounds[r + 1][i >> 1];
+      if (i % 2 === 0) next.a = winner; else next.b = winner;
+    } else tour.champ = winner;
+  }
+
+  /** 次に行う試合 { r, i }(早い回戦から順に、2人そろっていてまだ勝者のいない試合)。もう無ければ null。 */
+  function tourNext(tour) {
+    if (!tour || !Array.isArray(tour.rounds)) return null;
+    for (let r = 0; r < tour.rounds.length; r++) {
+      for (let i = 0; i < tour.rounds[r].length; i++) {
+        const c = tour.rounds[r][i];
+        if (c.a && c.b && !c.w) return { r, i };
+      }
+    }
+    return null;
+  }
+
+  /** 回戦の名前(決勝・準決勝・N回戦)。 */
+  function tourRoundName(tour, r) {
+    const total = tour && Array.isArray(tour.rounds) ? tour.rounds.length : 0;
+    if (r === total - 1) return '決勝';
+    if (r === total - 2) return '準決勝';
+    return `${r + 1}回戦`;
+  }
+
+  /** その人がトーナメントでどうなっているか: 'champ'(優勝)/ 'out'(敗退)/ 'in'(勝ち残り)/ null(出ていない)。 */
+  function tourStatus(tour, id) {
+    if (!tour || !Array.isArray(tour.ids) || !tour.ids.includes(id)) return null;
+    if (tour.champ === id) return 'champ';
+    for (const round of tour.rounds) for (const c of round) if (c.w && (c.a === id || c.b === id) && c.w !== id) return 'out';
+    return 'in';
+  }
+
+  /** トーナメントを始める(表を作ってロビーへ)。対戦中は不可。 */
+  function startTour(state, who, rng = null) {
+    const cur = normalizeState(state);
+    if (cur.phase === 'parent' || cur.phase === 'child') throw new Error('対戦中は始められません');
+    if (cur.tour && !cur.tour.champ) throw new Error('トーナメントはもう始まっています');
+    const tour = createTour(who, rng);
+    const s = bump(cur);
+    s.tour = tour;
+    s.phase = 'lobby';
+    s.match = null;
+    s.result = null;
+    return s;
+  }
+
+  /** トーナメントの次の試合を始める。first: 先に振る人(親)の id。2人のどちらでもなければ、表の上の人が先。 */
+  function startTourMatch(state, first) {
+    const cur = normalizeState(state);
+    const next = cur.tour && !cur.tour.champ ? tourNext(cur.tour) : null;
+    if (!next) throw new Error('次の試合がありません');
+    const cell = cur.tour.rounds[next.r][next.i];
+    const parent = first === cell.b ? cell.b : cell.a;
+    const child = parent === cell.a ? cell.b : cell.a;
+    return beginMatch(state, [child], parent, { r: next.r, i: next.i });
+  }
+
+  /** トーナメントを終える(表を消してロビーへ)。途中でやめるときも同じ。対戦中は不可。 */
+  function endTour(state) {
+    const cur = normalizeState(state);
+    if (cur.phase === 'parent' || cur.phase === 'child') throw new Error('対戦中は終われません');
+    const s = bump(cur);
+    delete s.tour;
+    s.phase = 'lobby';
+    s.match = null;
+    s.result = null;
+    return s;
   }
 
   /** 点数リセット: 親の点数を持ち点に戻し、勝敗・飲みを 0 に。ロビーに戻す(記録は残す)。対戦中は不可。 */
@@ -296,6 +511,7 @@ const ChinchiroLogic = (() => {
     if (cur.phase === 'parent' || cur.phase === 'child') throw new Error('対戦中はリセットできません');
     const s = bump(cur);
     s.host = { points: start, wins: 0, losses: 0, drinks: 0 };
+    delete s.vs; // 相手ごとの戦歴も 0 から
     s.phase = 'lobby';
     s.match = null;
     s.result = null;
@@ -312,8 +528,11 @@ const ChinchiroLogic = (() => {
 
   return {
     DRINK_UNITS, POINT_UNITS, START_POINTS, DEFAULT_START_POINTS, LOG_MAX, SHONBEN_RATE, MAX_THROWS, MAX_TABLE, DEFAULT_TABLE, NONE, SHONBEN, HIFUMI,
-    evaluate, penaltyMult, judge, resultDeltas, rollDice, startPoints, tableSize,
-    createState, normalizeState, startMatch, canThrow, currentChild, verdictFor, rowFor, resultRows, applyThrow, nextMatch, resetScores,
+    HOST, MAX_TOUR, VS_MODES,
+    evaluate, penaltyMult, judge, resultDeltas, rollDice, startPoints, tableSize, vsMode,
+    createState, normalizeState, startMatch, canThrow, currentChild, turnOf, parentOf, verdictFor, rowFor, resultRows, applyThrow, nextMatch, resetScores,
+    versus, versusPairs,
+    createTour, tourNext, tourRoundName, tourStatus, startTour, startTourMatch, endTour,
   };
 })();
 if (typeof module !== 'undefined') module.exports = ChinchiroLogic;

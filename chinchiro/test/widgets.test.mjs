@@ -175,3 +175,75 @@ test('複数人の文言: 引き分けは「もう一度」ではなく、記録
   assert.ok(W.rulesHtml({ mode: 'points', unit: 10, table: 1 }).includes('1人ずつ対決'));
   assert.ok(W.rulesHtml({ mode: 'points', unit: 10 }).includes('一度に 4人まで対決'), '設定の無い部屋は 4人まで');
 });
+
+// ---------- 親を選ぶ・リスナー同士・トーナメント ----------
+const LG = require('../logic.js');
+
+test('logHtml: リスナーが親のときは「親」の所にその人の名前が出て、自分が親でも自分の行になる。配信者が子の行も読める', () => {
+  const side = (dice, label) => ({ dice, hand: { type: 'me', value: 5, label } });
+  const log = [
+    { n: 2, uid: 'host', name: 'おやま', round: 1, p: side([2, 2, 5], '5の目'), c: side([6, 6, 6], '6ゾロ'), w: 'child', m: 3, pt: -30, dr: 0, pu: 'u1', pn: 'うさ' },
+    { n: 1, uid: 'u2', name: 'たろ', round: 1, p: side([4, 4, 6], '6の目'), c: side([3, 3, 1], '1の目'), w: 'parent', m: 1, pt: 10, dr: 0, pu: 'u1', pn: '<i>うさ</i>' },
+  ];
+  const h = W.logHtml(log, { meUid: 'u1', players: { u2: { hidden: true } }, settings: { mode: 'points' } });
+  assert.equal((h.match(/log-row mine/g) || []).length, 2, '親として出た行も自分の行');
+  for (const t of ['<b>うさ</b>', 'おやまの勝ち', '30点', '？？？', '10点']) assert.ok(h.includes(t), t + '\n' + h);
+  assert.ok(!h.includes('<i>うさ</i>') && h.includes('&lt;i&gt;うさ&lt;/i&gt;の勝ち'), '名前はエスケープ');
+  assert.ok(!h.includes('+10点') && !h.includes('-30点'), 'リスナーが親の行は、動いた点だけ(+/- を付けない)');
+  assert.ok(!h.includes('<b>親</b>'));
+  // 配信者が親の行は今までどおり
+  const old = W.logHtml([{ n: 1, uid: 'u2', name: 'たろ', round: 1, p: side([4, 4, 6], '6の目'), c: side([3, 3, 1], '1の目'), w: 'parent', m: 1, pt: 10, dr: 0 }], { settings: { mode: 'points' } });
+  assert.ok(old.includes('<b>親</b>') && old.includes('親の勝ち') && old.includes('+10点') && !old.includes('mine'), old);
+});
+
+test('pairRecord / versusRows: 誰が誰に何勝何敗か。配信者の組は配信者から見た向き。前の版の部屋は players から', () => {
+  const players = { a: { name: 'うさ', char: 'kappa', wins: 1, losses: 2 }, b: { name: 'たろ', char: 'inu' }, c: { name: 'ひみつ', hidden: true }, d: { name: 'あらし', banned: true } };
+  // 前の版の部屋(vs が無い): 配信者 対 リスナーだけ
+  assert.deepEqual(W.pairRecord(undefined, players, 'host', 'a'), { w: 2, l: 1 });
+  assert.deepEqual(W.pairRecord(undefined, players, 'a', 'host'), { w: 1, l: 2 });
+  assert.deepEqual(W.pairRecord(undefined, players, 'a', 'b'), { w: 0, l: 0 });
+  assert.deepEqual(W.pairRecord(null, null, 'host', '__proto__'), { w: 0, l: 0 });
+  const legacy = W.versusRows(undefined, players, { name: 'おやま', char: 'momotaro' });
+  assert.deepEqual(legacy, [{ a: 'host', b: 'a', aName: 'おやま', bName: 'うさ', aChar: 'momotaro', bChar: 'kappa', w: 2, l: 1, games: 3, host: true }]);
+  // 新しい部屋: state.vs から
+  let s = LG.startMatch(LG.createState(), ['b'], { parent: 'a' });
+  const R = (dice) => ({ dice, seed: 1, shonben: false });
+  const set = { mode: 'points', unit: 10 };
+  s = LG.applyThrow(s, 'parent', R([4, 4, 6]), set).state; s = LG.applyThrow(s, 'child', R([1, 2, 3]), set).state; // a が b に勝ち
+  s = LG.applyThrow(LG.startMatch(s, ['a', 'c', 'd']), 'parent', R([1, 2, 3]), set).state; // 配信者がヒフミ: a・c・d の勝ち
+  s = LG.applyThrow(LG.startMatch(s, ['a']), 'parent', R([1, 2, 3]), set).state; // もう一度 a の勝ち
+  assert.deepEqual(W.pairRecord(s.vs, players, 'host', 'a'), { w: 0, l: 2 });
+  assert.deepEqual(W.pairRecord(s.vs, players, 'a', 'b'), { w: 1, l: 0 });
+  const rows = W.versusRows(s.vs, players, { name: 'おやま', char: 'momotaro' });
+  assert.deepEqual(rows.map((r) => [r.aName, r.bName, r.w, r.l, r.host]), [['おやま', 'うさ', 0, 2, true], ['おやま', '？？？', 0, 1, true], ['うさ', 'たろ', 1, 0, false]], 'ブロックした人の組は出さない。配信者は必ず左');
+  assert.deepEqual(W.versusRows({}, players, {}), []);
+  assert.deepEqual(W.versusRows({ x: 'bad', y: { z: null } }, players, {}), [], '壊れた値でも落ちない');
+});
+
+test('bracketHtml: 回戦ごとに並び、勝った人・負けた人・不戦勝・いまの試合・優勝・自分に印が付く。名前はエスケープ', () => {
+  let t = LG.createTour(['a', 'b', 'c', 'd', 'e']);
+  const names = { a: 'あ', b: '<b>い</b>', c: 'う', d: 'え', e: 'お' };
+  let h = W.bracketHtml(t, (id) => names[id], { now: { r: 0, i: 0 }, me: 'c' });
+  for (const x of ['トーナメント', '5人', '1回戦', '準決勝', '決勝', '優勝', '不戦勝', '(未定)', 'bmatch now', '🏆 ?', 'bcells']) assert.ok(h.includes(x), x + '\n' + h);
+  assert.ok(h.includes('&lt;b&gt;い&lt;/b&gt;') && !h.includes('<b>い</b>'));
+  assert.equal((h.match(/class="bmatch bye"/g) || []).length, 3);
+  assert.ok(h.includes('<span class="bp win me">う</span>'), '不戦勝で勝ち上がった自分');
+  // 決着した試合と優勝
+  let s = LG.startTour(LG.createState(), ['a', 'b']);
+  s = LG.applyThrow(LG.startTourMatch(s), 'parent', { dice: [1, 2, 3], seed: 1, shonben: false }, { mode: 'points', unit: 10 }).state; // a ヒフミ → b の優勝
+  h = W.bracketHtml(s.tour, (id) => names[id], { me: 'b' });
+  assert.ok(h.includes('<span class="bp lose">あ</span>') && h.includes('bmatch done'), h);
+  assert.ok(h.includes('bchamp decided me') && h.includes('🏆 &lt;b&gt;い&lt;/b&gt;'), h);
+  assert.equal((h.match(/class="bround"/g) || []).length, 1, '2人なら決勝の1列だけ');
+  assert.equal(W.bracketHtml(null), '');
+  assert.equal(W.bracketHtml({ rounds: [] }), '');
+});
+
+test('ルール表: 対戦の形(リスナー同士・トーナメント)と、親を選べることが書いてある', () => {
+  assert.ok(W.rulesHtml({ mode: 'points', unit: 10, vs: 'guest' }).includes('リスナー同士(親1人 対 1人まで)'));
+  assert.ok(W.rulesHtml({ mode: 'points', unit: 10, vs: 'guest', gtable: 3 }).includes('リスナー同士(親1人 対 3人まで)'));
+  assert.ok(W.rulesHtml({ mode: 'points', unit: 10, vs: 'tour' }).includes('トーナメント(勝ち抜き戦・1対1)'));
+  const r = W.rulesHtml({ mode: 'points', unit: 10 });
+  assert.ok(r.includes('配信者が選ぶ') && r.includes('勝ち抜き戦') && r.includes('一度に 4人まで対決'), r);
+  assert.equal(W.multiSummary({ multi: true, parentHand: null, rows: [{ winner: 'child', mult: 1, deltas: { parent: { points: -10, drinks: 0 }, child: {} } }] }, 'うさ', { mode: 'points', unit: 10 }, { kidsLabel: '子' }).headline, '子 全員の勝ち!');
+});
