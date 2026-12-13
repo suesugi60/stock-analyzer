@@ -975,7 +975,7 @@
     /** 親 対 子1人 の結果シーン。 */
     const versus = (uid, result, extra = {}) => {
       const sum = W.resultSummary(result, { host: parentName, child: card(uid, room).name }, settings, { again: !multi });
-      return { ...sum, winner: result.winner, ...extra, parent: parentCard(result.parentHand), child: { ...card(uid, room), ...side(m.kids[uid], result.childHand) } };
+      return { ...sum, winner: result.winner, ...extra, childLabel: pu === HOST ? '挑戦者' : '子', parent: parentCard(result.parentHand), child: { ...card(uid, room), ...side(m.kids[uid], result.childHand) } };
     };
     if (kidDone) { const row = L.rowFor(m, lt.uid, settings); if (row) pendingResults.push(versus(lt.uid, row, { brief: true })); }
     if (finished && multi) {
@@ -1020,6 +1020,7 @@
       parent: card(L.parentOf(m), room), // 左 = 親(先に振る人)
       child: kids.length > 1 ? kids : kids[0], // 2人以上なら全員を並べる
       startText: m.tour && st.tour ? `${L.tourRoundName(st.tour, m.tour.r)} スタート!` : undefined,
+      childLabel: L.parentOf(m) === HOST ? '挑戦者' : '子',
     };
     runPlayback(true);
     return true;
@@ -1060,7 +1061,7 @@
       if (pendingIntro) {
         const i = pendingIntro;
         pendingIntro = null;
-        try { await stage.playIntro(i.parent, i.child, { reduced: QUICK, startText: i.startText }); } catch (e) { console.warn('登場シーンに失敗', e); }
+        try { await stage.playIntro(i.parent, i.child, { reduced: QUICK, startText: i.startText, childLabel: i.childLabel }); } catch (e) { console.warn('登場シーンに失敗', e); }
         continue;
       }
       if (pendingThrow) {

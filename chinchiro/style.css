@@ -505,9 +505,15 @@ h2::before { content: '▶ '; color: var(--red); }
 /* ---- 結果シーンのひとこと・優勝の場面 ---- */
 .stage .result-scene .note { grid-column: 1 / -1; text-align: center; font-size: 1.05rem; font-weight: 900; color: #fff; -webkit-text-stroke: 4px var(--c-goal); paint-order: stroke fill; white-space: nowrap; opacity: 0; }
 .stage .result-scene.show-pay .note { opacity: 1; transition: opacity .3s .2s; }
+/* ひとことがあるときは1行増えるので、カードと見出しを少し小さくして器の中に収める */
+.stage .result-scene.has-note { gap: 0 8px; padding-top: 2px; }
+.stage .result-scene.has-note .headline { font-size: 1.9rem; }
+.stage .result-scene.has-note .fighter-card { padding: 5px 6px; }
+.stage .result-scene.has-note .fighter-card .avatar { width: 46px; height: 46px; }
+.stage .result-scene.has-note .why, .stage .result-scene.has-note .pay, .stage .result-scene.has-note .note { font-size: 1rem; line-height: 1.25; }
 .stage .champ-scene { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
 .stage .champ-scene .cup { font-size: 3.4rem; line-height: 1; transform: scale(0); }
-.stage .champ-scene.show .cup { animation: vs-slam .5s cubic-bezier(.2,1.6,.5,1) both; }
+.stage .champ-scene.show .cup { transform: scale(1); animation: vs-slam .5s cubic-bezier(.2,1.6,.5,1) both; }
 .stage .champ-scene .fighter-card { display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--cream); border: 3px solid var(--navy); border-radius: 16px; padding: 8px 14px; box-shadow: 0 0 0 5px var(--yellow), 6px 6px 0 5px var(--navy); min-width: 150px; opacity: 0; }
 .stage .champ-scene.show .fighter-card { opacity: 1; animation: start-pop2 .45s cubic-bezier(.2,1.6,.5,1) both; }
 .stage .champ-scene .fighter-card .avatar { width: 84px; height: 84px; border-width: 4px; }

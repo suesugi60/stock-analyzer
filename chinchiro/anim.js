@@ -908,6 +908,7 @@ const ChinchiroAnim = (() => {
      * 結果シーン: 両者の出目と役を並べ、勝った側に WIN、見出し(誰の勝ち)、理由、支払い。タップで飛ばせる。
      * info = { headline, why, pay, winner: 'parent'|'child'|'draw', parent: {name,char,color,handLabel,diceHtml}, child: {...}|null }
      * info.brief: 複数人対戦の1人ぶん(このあと次の人が振るので短く)。info.rows があれば複数人のまとめ(playResultMulti)。
+     * info.childLabel: 右側の人の肩書き(既定は「挑戦者」。リスナーが親のときは「子」)。info.note: 下に出すひとこと。
      */
     async function playResult(info, opts = {}) {
       if (Array.isArray(info.rows)) return playResultMulti(info, opts);
@@ -922,13 +923,17 @@ const ChinchiroAnim = (() => {
       const draw = info.winner === 'draw';
       const scene = document.createElement('div'); scene.className = `result-scene${draw ? ' draw' : ''}`;
       const left = fighterCard(info.parent, 'left', '親', info.parent);
-      const right = fighterCard(info.child || { name: '挑戦者', char: 'binbo', color: '#ccc' }, 'right', '挑戦者', info.child || { diceHtml: '', handLabel: '(振らず)' });
+      const right = fighterCard(info.child || { name: '挑戦者', char: 'binbo', color: '#ccc' }, 'right', info.childLabel || '挑戦者', info.child || { diceHtml: '', handLabel: '(振らず)' });
       const mid = document.createElement('div'); mid.className = 'judge'; mid.textContent = draw ? '＝' : info.winner === 'parent' ? '＞' : '＜';
       const head = document.createElement('div'); head.className = 'headline'; head.textContent = info.headline || '';
       const why = document.createElement('div'); why.className = 'why'; why.textContent = info.why || '';
       const pay = document.createElement('div'); pay.className = 'pay'; pay.textContent = info.pay || '';
       scene.append(head, left, mid, right, why, pay);
-      if (info.note) { const note = document.createElement('div'); note.className = 'note'; note.textContent = info.note; scene.appendChild(note); } // 例: トーナメントで次へ進む人
+      if (info.note) { // 例: トーナメントで次へ進む人
+        const note = document.createElement('div'); note.className = 'note'; note.textContent = info.note;
+        scene.classList.add('has-note');
+        scene.appendChild(note);
+      }
       el.hud.appendChild(scene);
       const winCard = info.winner === 'parent' ? left : info.winner === 'child' ? right : null;
       const loseCard = info.winner === 'parent' ? right : info.winner === 'child' ? left : null;
@@ -1045,7 +1050,7 @@ const ChinchiroAnim = (() => {
         intro.classList.add('multi');
         right = document.createElement('div'); right.className = `fighter-group right n${Math.min(kids.length, 4)}`;
         kids.forEach((k, i) => { const c = card(k, 'mini', `${i + 1}番`); c.style.animationDelay = `${i * 0.08}s`; right.appendChild(c); });
-      } else right = card(kids[0], 'right', '挑戦者');
+      } else right = card(kids[0], 'right', opts.childLabel || '挑戦者');
       intro.append(card(parent, 'left', '親'), vs, right, start);
       el.hud.appendChild(intro);
       if (quick) { await sleep(60); }
