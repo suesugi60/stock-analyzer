@@ -23,8 +23,8 @@ function toIso(y, m, d) {
   return `${y}-${pad2(m)}-${pad2(d)}`;
 }
 
-// 入力例: 2026-11-20 / 2026/11/20 / 2026年11月20日 / 11/20 / 11月20日
-// 年省略時は today 以降で最初に来るその月日。today は 'YYYY-MM-DD'(JST基準の日付)。
+// 入力例: 2026-11-20 / 2026/11/20 / 2026年11月20日 / 11/20 / 11月20日 / 24日
+// 年省略時は today 以降で最初に来るその月日。月も省略(「24日」)なら today 以降で最初に来るその日。today は 'YYYY-MM-DD'(JST基準の日付)。
 function parseDate(input, today) {
   const s = String(input).trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
   let m;
@@ -39,7 +39,16 @@ function parseDate(input, today) {
     if (iso < today) iso = toIso(ty + 1, +m[1], +m[2]);
     return iso;
   }
-  throw new Error(`日付を読み取れません: ${input} (例: 11/20, 2026-11-20)`);
+  if ((m = s.match(/^(\d{1,2})日$/))) {
+    const day = +m[1];
+    let y = +today.slice(0, 4), mo = +today.slice(5, 7);
+    for (let i = 0; i < 12; i++) {
+      try { const iso = toIso(y, mo, day); if (iso >= today) return iso; } catch (e) { /* その月に無い日 */ }
+      mo++; if (mo > 12) { mo = 1; y++; }
+    }
+    throw new Error(`日付を読み取れません: ${input}`);
+  }
+  throw new Error(`日付を読み取れません: ${input} (例: 11/20, 24日, 2026-11-20)`);
 }
 
 // 入力例: 19:00 / 9:00 / 19時 / 19時半 / 19時15分 / 1900 → 'HH:MM'

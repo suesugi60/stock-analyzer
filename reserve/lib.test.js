@@ -27,6 +27,13 @@ test('parseDate: M/D picks the next occurrence', () => {
   assert.equal(parseDate('1/6', TODAY), '2027-01-06');
   assert.equal(parseDate('11/3', TODAY), '2026-11-03');
 });
+test('parseDate: bare day picks the next occurrence of that day', () => {
+  assert.equal(parseDate('24日', '2026-12-15'), '2026-12-24');
+  assert.equal(parseDate('3日', '2026-12-15'), '2027-01-03');
+  assert.equal(parseDate('15日', '2026-12-15'), '2026-12-15');
+  assert.equal(parseDate("31日", "2026-02-01"), "2026-03-31");
+});
+
 test('parseDate: Japanese forms', () => {
   assert.equal(parseDate('11月20日', TODAY), '2026-11-20');
   assert.equal(parseDate('2026年11月20日', TODAY), '2026-11-20');
