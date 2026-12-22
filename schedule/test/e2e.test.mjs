@@ -1,0 +1,230 @@
+// 画面のテスト(Playwright)。にせものの Google 環境の上で、作成 → 文面 → 相手が選ぶ → 確定 までを実際に操作する。
+import { test, before, after, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { startDevServer } from './dev-server.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
+const NOW = jst(2026, 12, 22, 9);
+const T = 8000;
+let browser, srv, errors;
+
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser?.close(); });
+beforeEach(async () => { srv = await startDevServer({ now: NOW }); errors = []; });
+afterEach(async () => { await srv?.close(); assert.deepEqual(errors, [], 'ページでエラーが出ていないこと'); });
+
+async function open(url, viewport = { width: 390, height: 844 }) {
+  const context = await browser.newContext({ viewport });
+  context.setDefaultTimeout(T);
+  const page = await context.newPage();
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(url);
+  return page;
+}
+
+/** 初回設定を済ませて、管理ページを開く。 */
+async function openAdmin(viewport) {
+  const first = await open(srv.url, viewport);
+  const adminUrl = await first.locator('#admin-url').inputValue();
+  await first.context().close();
+  const page = await open(adminUrl, viewport);
+  await page.locator('#create').waitFor();
+  await page.locator('.range-row').first().waitFor();
+  return page;
+}
+
+/** 1行目の日時を入れて作成し、共有URLを返す。 */
+async function createPoll(page, { title = 'お打ち合わせ', date = '2026-12-24', from = '10:00', to = '13:00', mode } = {}) {
+  await page.locator('#f-title').fill(title);
+  const row = page.locator('.range-row').first();
+  await row.locator('.r-date').fill(date);
+  await row.locator('.r-from').selectOption(from);
+  await row.locator('.r-to').selectOption(to);
+  if (mode) await page.locator(`input[name="mode"][value="${mode}"]`).check();
+  await page.locator('#create').click();
+  await page.locator('#result').waitFor({ state: 'visible' });
+  return page.locator('#share-url').inputValue();
+}
+
+test('初回: 管理ページを開くボタンだけが出る。押すと鍵つきのURLに移り、開き直しても使える', async () => {
+  const first = await open(srv.url);
+  await first.locator('#first-run').waitFor({ state: 'visible' });
+  assert.equal(await first.locator('#create').isVisible(), false); // 鍵つきのURLに移るまでは作らせない(再読み込みで入れなくなるのを防ぐ)
+  const adminUrl = await first.locator('#admin-url').inputValue();
+  assert.match(adminUrl, /\/exec\?admin=[0-9a-f]{64}$/);
+  await first.locator('#open-admin').click();
+  await first.waitForURL(adminUrl);
+  await first.locator('#create').waitFor({ state: 'visible' });
+  assert.equal(await first.locator('#first-run').isVisible(), false);
+  await first.reload();
+  await first.locator('#create').waitFor({ state: 'visible' });
+  const stranger = await open(srv.url); // 鍵なしで開いた人には管理ページを見せない
+  assert.equal(await stranger.locator('#create').count(), 0);
+});
+
+test('通し: 作成すると文面とURLが出て、相手が日時を選ぶとカレンダーに入り、管理ページに確定と出る', async () => {
+  srv.app.addEvent({ title: '既存の予定', s: jst(2026, 12, 24, 10, 30), e: jst(2026, 12, 24, 11) });
+  const admin = await openAdmin();
+  const shareUrl = await createPoll(admin);
+  assert.match(shareUrl, /\/exec\?id=[0-9a-f]{16}$/);
+  const message = await admin.locator('#message').inputValue();
+  assert.ok(message.includes('・12月24日(木) 11:00〜13:00'), message); // 既存の予定(10:30〜11:00)を避けた時間帯
+  assert.ok(message.includes(shareUrl));
+
+  const guest = await open(shareUrl);
+  await guest.locator('.time').first().waitFor();
+  assert.equal(await guest.locator('#g-title').textContent(), 'お打ち合わせ');
+  assert.deepEqual(await guest.locator('.time').allTextContents(), ['11:00', '11:30', '12:00']);
+  assert.equal(await guest.locator('#g-submit').isDisabled(), true); // 日時を選ぶまで押せない
+  await guest.locator('.time', { hasText: '11:30' }).click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  await guest.locator('#g-company').fill('ABC株式会社');
+  await guest.locator('#g-submit').click();
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(await guest.locator('#done-when').textContent(), '12月24日(木) 11:30〜12:30');
+  assert.match(await guest.locator('#done-gcal').getAttribute('href'), /^https:\/\/calendar\.google\.com\/calendar\/render\?/);
+
+  const made = srv.app.created();
+  assert.equal(made.length, 1);
+  assert.equal(made[0].title, 'お打ち合わせ(ABC株式会社 山田 太郎様)');
+  assert.equal(made[0].s, jst(2026, 12, 24, 11, 30));
+
+  await admin.reload();
+  const card = admin.locator('.poll').first();
+  await card.waitFor();
+  assert.equal(await card.locator('.pill').textContent(), '確定');
+  assert.ok((await card.textContent()).includes('12月24日(木) 11:30〜12:30'));
+  assert.ok((await card.textContent()).includes('山田 太郎'));
+
+  const late = await open(shareUrl); // 確定したあとに開いた人
+  await late.locator('#closed').waitFor({ state: 'visible' });
+  assert.equal(await late.locator('.time').count(), 0);
+});
+
+test('相手の画面: 名前を入れずに確定しようとすると、その場で教える(カレンダーには入れない)', async () => {
+  const admin = await openAdmin();
+  const guest = await open(await createPoll(admin));
+  await guest.locator('.time').first().click();
+  await guest.locator('#g-submit').click();
+  await guest.locator('#g-error').waitFor({ state: 'visible' });
+  assert.ok((await guest.locator('#g-error').textContent()).includes('お名前'));
+  assert.equal(srv.app.created().length, 0);
+});
+
+test('相手の画面: 選んでいる間にその時刻が埋まったら、知らせて、残りの時刻を出し直す', async () => {
+  const admin = await openAdmin();
+  const guest = await open(await createPoll(admin));
+  await guest.locator('.time', { hasText: '10:00' }).click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  srv.app.addEvent({ title: '急に入った予定', s: jst(2026, 12, 24, 10), e: jst(2026, 12, 24, 12) });
+  await guest.locator('#g-submit').click();
+  await guest.locator('#g-error').waitFor({ state: 'visible' });
+  await guest.locator('.time', { hasText: '12:00' }).waitFor();
+  assert.deepEqual(await guest.locator('.time').allTextContents(), ['12:00']);
+  assert.equal(await guest.locator('#g-name').inputValue(), '山田 太郎'); // 入れた名前は消さない
+  assert.equal(srv.app.created().length, 0);
+});
+
+test('相手の画面: 通信に失敗したら、やり直せるように知らせる', async () => {
+  const admin = await openAdmin();
+  const guest = await open(await createPoll(admin));
+  await guest.locator('.time').first().click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  srv.setRpcFailure(true);
+  await guest.locator('#g-submit').click();
+  await guest.locator('#g-error').waitFor({ state: 'visible' });
+  srv.setRpcFailure(false);
+  await guest.locator('#g-submit').click(); // もう一度押せば通る
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(srv.app.created().length, 1);
+});
+
+test('相手の画面(スマホ幅): 横にはみ出さず、時刻のボタンは指で押せる大きさ', async () => {
+  const admin = await openAdmin();
+  const guest = await open(await createPoll(admin, { title: 'とても長い件名のお打ち合わせ(第3回・来期の運用方針と体制について)', to: '18:00' }), { width: 360, height: 740 });
+  await guest.locator('.time').first().waitFor();
+  const overflow = await guest.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+  const box = await guest.locator('.time').first().boundingBox();
+  assert.ok(box.height >= 44, `高さ ${box.height}`);
+});
+
+test('存在しないURL: 「見つかりません」と出る', async () => {
+  await openAdmin(); // 初回設定を済ませる
+  const page = await open(srv.url + '?id=0000000000000000');
+  await page.locator('#closed').waitFor({ state: 'visible' });
+  const stray = await open(srv.url + '?id=zzz');
+  await stray.locator('#closed').waitFor({ state: 'visible' });
+});
+
+test('管理ページ: 日付を選ぶと、その日のカレンダーの予定が出る', async () => {
+  srv.app.addEvent({ title: '撮影の立ち会い', s: jst(2026, 12, 24, 14), e: jst(2026, 12, 24, 15, 30) });
+  const admin = await openAdmin();
+  const row = admin.locator('.range-row').first();
+  await row.locator('.r-date').fill('2026-12-24');
+  await row.locator('.r-events', { hasText: '撮影の立ち会い' }).waitFor();
+  assert.ok((await row.locator('.r-events').textContent()).includes('14:00〜15:30'));
+});
+
+test('管理ページ: 日時を足して2日ぶん作れる。行は消せる', async () => {
+  const admin = await openAdmin();
+  await admin.locator('#add-range').click();
+  await admin.locator('#add-range').click();
+  assert.equal(await admin.locator('.range-row').count(), 3);
+  await admin.locator('.range-row').nth(2).locator('.r-del').click();
+  assert.equal(await admin.locator('.range-row').count(), 2);
+  const second = admin.locator('.range-row').nth(1);
+  await second.locator('.r-date').fill('2026-12-25');
+  await second.locator('.r-from').selectOption('15:00');
+  await second.locator('.r-to').selectOption('16:00');
+  await createPoll(admin);
+  const message = await admin.locator('#message').inputValue();
+  assert.ok(message.includes('・12月24日(木) 10:00〜13:00\n・12月25日(金) 15:00〜16:00'), message);
+});
+
+test('管理ページ: 入力がおかしいと理由が出て、作成されない', async () => {
+  const admin = await openAdmin();
+  await admin.locator('#f-title').fill('');
+  await admin.locator('#create').click();
+  await admin.locator('#form-error').waitFor({ state: 'visible' });
+  assert.ok((await admin.locator('#form-error').textContent()).includes('件名'));
+  assert.equal(await admin.locator('.poll').count(), 0);
+});
+
+test('管理ページ: 設定で名前を保存すると、文面の最後と相手の画面に出る', async () => {
+  const admin = await openAdmin();
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-name').fill('株式会社サンプル 上杉');
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: '保存しました' }).waitFor();
+  const shareUrl = await createPoll(admin);
+  assert.ok((await admin.locator('#message').inputValue()).trimEnd().endsWith('株式会社サンプル 上杉'));
+  const guest = await open(shareUrl);
+  await guest.locator('.time').first().waitFor();
+  assert.ok((await guest.locator('#g-host').textContent()).includes('株式会社サンプル 上杉'));
+});
+
+test('管理ページ: 一覧から文面を出し直せる。削除は2回押して消える', async () => {
+  const admin = await openAdmin();
+  await createPoll(admin, { title: 'A社 お打ち合わせ' });
+  await admin.reload();
+  const card = admin.locator('.poll').first();
+  await card.locator('.poll-message').click();
+  await admin.locator('#result').waitFor({ state: 'visible' });
+  assert.ok((await admin.locator('#message').inputValue()).includes('A社 お打ち合わせ'));
+  await card.locator('.poll-delete').click();
+  assert.equal(await admin.locator('.poll').count(), 1); // 1回目では消えない
+  await card.locator('.poll-delete').click();
+  await admin.locator('.poll').first().waitFor({ state: 'detached' });
+  assert.equal(await admin.locator('.poll').count(), 0);
+});
+
+test('管理ページ(スマホ幅): 横にはみ出さない', async () => {
+  const admin = await openAdmin({ width: 360, height: 740 });
+  await createPoll(admin, { title: 'とても長い件名のお打ち合わせ(第3回・来期の運用方針と体制について)' });
+  const overflow = await admin.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+});

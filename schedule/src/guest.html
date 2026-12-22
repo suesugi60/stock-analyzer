@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<base target="_top">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="head">
+    <p class="eyebrow" id="g-host">日程調整</p>
+    <h1 id="g-title">読み込んでいます…</h1>
+    <dl class="meta" id="g-meta" hidden>
+      <div><dt>所要時間</dt><dd id="g-duration"></dd></div>
+      <div id="g-place-row"><dt>場所</dt><dd id="g-place"></dd></div>
+    </dl>
+  </header>
+
+  <section class="card" id="pick" hidden>
+    <div>
+      <h2>ご都合のよい日時を1つお選びください</h2>
+      <p class="note">時刻は日本時間です。</p>
+    </div>
+    <div id="days"></div>
+
+    <h2>お名前など</h2>
+    <label class="field"><span>お名前<em class="req">必須</em></span>
+      <input id="g-name" autocomplete="name" maxlength="60"></label>
+    <label class="field"><span>会社名 <i>(なくてもかまいません)</i></span>
+      <input id="g-company" autocomplete="organization" maxlength="80"></label>
+    <label class="field"><span>メールアドレス <i>(なくてもかまいません)</i></span>
+      <input id="g-email" type="email" inputmode="email" autocomplete="email" maxlength="120">
+      <small>入力すると、確定した日時がカレンダーの招待メールで届きます。</small></label>
+    <label class="field"><span>メッセージ <i>(なくてもかまいません)</i></span>
+      <textarea id="g-memo" rows="3" maxlength="500"></textarea></label>
+
+    <p class="error" id="g-error" role="alert" hidden></p>
+    <button class="primary" id="g-submit" disabled>日時を選んでください</button>
+  </section>
+
+  <section class="card done" id="done" hidden>
+    <div class="done-mark" aria-hidden="true">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
+    </div>
+    <h2>日程が確定しました</h2>
+    <p class="done-when" id="done-when"></p>
+    <p id="done-place"></p>
+    <a class="button" id="done-gcal" target="_blank" rel="noopener">自分のGoogleカレンダーに追加する</a>
+    <p class="note">このページは閉じて大丈夫です。</p>
+  </section>
+
+  <section class="card" id="closed" hidden>
+    <p id="closed-text"></p>
+  </section>
+</main>
+<script>var BOOT = /*BOOT*/null;</script>
+<script>/*COMMON*/</script>
+<script>
+(function () {
+  var selected = null; // {v:'2026-12-24T10:00', label:'12月24日(木) 10:00'}
+  var sending = false;
+  var REASONS = {
+    notfound: 'この日程調整のページは見つかりませんでした。お手数ですが、URLをもう一度お確かめください。',
+    booked: 'この日程調整は、すでに日時が確定しています。',
+    expired: 'この日程調整は、受付を終了しました。',
+    full: 'ご案内できる日時がなくなりました。お手数ですが、直接ご連絡ください。',
+  };
+
+  function show(id) {
+    ['pick', 'done', 'closed'].forEach(function (s) { $(s).hidden = s !== id; });
+  }
+  function head(data) {
+    $('g-host').textContent = data && data.host ? data.host + ' との日程調整' : '日程調整';
+    $('g-title').textContent = (data && data.title) || '日程調整';
+  }
+  function closed(reason, data) {
+    head(data);
+    $('g-meta').hidden = true;
+    $('closed-text').textContent = REASONS[reason] || '読み込みに失敗しました。ページを開き直してください。';
+    show('closed');
+  }
+  function error(text) {
+    $('g-error').textContent = text || '';
+    $('g-error').hidden = !text;
+  }
+  function refreshSubmit() {
+    $('g-submit').disabled = !selected || sending;
+    $('g-submit').textContent = sending ? '確定しています…' : selected ? selected.label + ' で確定する' : '日時を選んでください';
+  }
+
+  function renderDays(days) {
+    var box = $('days');
+    box.textContent = '';
+    var stillThere = false;
+    days.forEach(function (day) {
+      var times = el('div', { class: 'times' });
+      day.times.forEach(function (t) {
+        var on = !!selected && selected.v === t.v;
+        if (on) stillThere = true;
+        times.appendChild(el('button', {
+          type: 'button', class: 'time', 'data-v': t.v, 'aria-pressed': on ? 'true' : 'false', text: t.t,
+          onclick: function () {
+            selected = { v: t.v, label: day.label + ' ' + t.t };
+            Array.prototype.forEach.call(box.querySelectorAll('.time'), function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-v') === t.v ? 'true' : 'false'); });
+            error('');
+            refreshSubmit();
+          },
+        }));
+      });
+      box.appendChild(el('div', { class: 'day' }, [el('h3', { text: day.label }), times]));
+    });
+    if (!stillThere) selected = null;
+    refreshSubmit();
+  }
+
+  function load() {
+    return call('apiGuestLoad', BOOT.id).then(function (data) {
+      if (!data || !data.ok) { closed(data && data.reason, data); return; }
+      head(data);
+      $('g-duration').textContent = data.duration;
+      $('g-place').textContent = data.place;
+      $('g-place-row').hidden = !data.place;
+      $('g-meta').hidden = false;
+      renderDays(data.days);
+      show('pick');
+    });
+  }
+
+  $('g-submit').addEventListener('click', function () {
+    if (!selected || sending) return;
+    var name = $('g-name').value.trim();
+    if (!name) { error('お名前を入れてください。'); $('g-name').focus(); return; }
+    sending = true; error(''); refreshSubmit();
+    call('apiGuestBook', { id: BOOT.id, start: selected.v, name: name, company: $('g-company').value, email: $('g-email').value, memo: $('g-memo').value })
+      .then(function (r) {
+        sending = false;
+        if (r && r.ok) {
+          $('done-when').textContent = r.when;
+          $('done-place').textContent = r.place ? '場所: ' + r.place : '';
+          $('done-place').hidden = !r.place;
+          $('done-gcal').setAttribute('href', r.gcal);
+          $('g-meta').hidden = true;
+          show('done');
+          return;
+        }
+        var reason = r && r.reason;
+        if (reason === 'taken') {
+          selected = null;
+          error('申し訳ありません。その日時は、たった今ほかの予定が入りました。別の日時をお選びください。');
+          return load().catch(function () { closed('error'); });
+        }
+        if (reason === 'booked' || reason === 'expired' || reason === 'notfound') { closed(reason, { title: $('g-title').textContent }); return; }
+        error((r && r.error) || 'うまく登録できませんでした。もう一度お試しください。');
+        refreshSubmit();
+      })
+      .catch(function () {
+        sending = false;
+        error('通信に失敗しました。電波のよいところで、もう一度お試しください。');
+        refreshSubmit();
+      });
+  });
+
+  if (!BOOT || BOOT.page !== 'guest') closed('notfound');
+  else load().catch(function () { closed('error'); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,373 @@
+// Google 側の処理(保存・カレンダー登録・通知・権限)のテスト。にせものの Google 環境(gas-fake.mjs)で動かす。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { loadApp } from './gas-fake.mjs';
+import { buildCode, OUT } from '../build.mjs';
+
+const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
+const NOW = jst(2026, 12, 22, 9);
+const BASE = 'https://script.google.com/macros/s/DEPLOY/exec';
+const day24 = (h, mi = 0) => jst(2026, 12, 24, h, mi);
+
+/** 初回設定まで済ませた状態を作る。 */
+function setup(opt = {}) {
+  const app = loadApp({ now: NOW, ...opt });
+  const key = app.open().boot.key;
+  const admin = (action, payload) => app.run('apiAdmin', key, action, payload);
+  return { app, key, admin };
+}
+const pollInput = (over = {}) => ({
+  title: 'お打ち合わせ', duration: 60, place: 'オンライン', mode: 'single',
+  ranges: [{ d: '2026-12-24', f: '10:00', t: '13:00' }], ...over,
+});
+const guest = (over = {}) => ({ name: '山田 太郎', company: 'ABC株式会社', email: 'taro@example.com', memo: 'よろしくお願いします', ...over });
+const timesOf = (loaded) => loaded.days.flatMap((d) => d.times.map((t) => t.v));
+
+// ---------- ページの出し分けと管理用の鍵 ----------
+test('初めて開いたとき: 管理用の鍵を作り、管理ページを出す', () => {
+  const app = loadApp({ now: NOW });
+  const first = app.open();
+  assert.equal(first.boot.page, 'admin');
+  assert.equal(first.boot.firstRun, true);
+  assert.match(first.boot.key, /^[0-9a-f]{64}$/);
+  assert.equal(first.boot.base, BASE);
+  assert.equal(first.meta.viewport, 'width=device-width, initial-scale=1'); // スマホで縮んで表示されないように
+});
+
+test('2回目以降: 鍵なしで開いても管理ページは出ず、鍵もページに含まれない', () => {
+  const { app, key } = setup();
+  for (const parameter of [{}, { admin: 'wrong' }, { admin: '' }, { id: 'abc123def4567890' }]) {
+    const page = app.open(parameter);
+    assert.notEqual(page.boot.page, 'admin', JSON.stringify(parameter));
+    assert.ok(!page.html.includes(key), JSON.stringify(parameter));
+  }
+});
+
+test('正しい鍵つきのURLなら管理ページが出る(初回の案内は出さない)', () => {
+  const { app, key } = setup();
+  const page = app.open({ admin: key });
+  assert.equal(page.boot.page, 'admin');
+  assert.equal(page.boot.key, key);
+  assert.equal(page.boot.firstRun, false);
+});
+
+test('id つきのURLなら相手用ページ。URLに仕込まれた文字はページの中でプログラムとして動かない', () => {
+  const { app } = setup();
+  assert.deepEqual(app.open({ id: 'abc123def4567890' }).boot, { page: 'guest', id: 'abc123def4567890' });
+  const evil = app.open({ id: '</script><script>alert(1)</script>' });
+  assert.equal(evil.boot.page, 'info');
+  assert.ok(!evil.html.includes('<script>alert(1)'));
+});
+
+test('外から呼べる関数は決めた5つだけ(ほかは名前を _ で終わらせて呼べなくする)', () => {
+  const { app } = setup();
+  assert.deepEqual(app.publicFunctions(), ['apiAdmin', 'apiGuestBook', 'apiGuestLoad', 'doGet', 'showAdminUrl']);
+});
+
+test('showAdminUrl: 鍵を忘れたとき用。ログに管理ページのURLを出すが、呼び出し元には何も返さない', () => {
+  const { app, key } = setup();
+  assert.equal(app.run('showAdminUrl'), undefined);
+  assert.ok(app.state.logs.some((line) => line.includes(BASE + '?admin=' + key)));
+});
+
+test('showAdminUrl: 初回設定の前に呼ばれても鍵は作らない(誰かが先に呼んで、持ち主が初回の画面に入れなくなるのを防ぐ)', () => {
+  const app = loadApp({ now: NOW });
+  assert.equal(app.run('showAdminUrl'), undefined);
+  assert.equal(app.state.props.size, 0);
+  assert.equal(app.open().boot.firstRun, true);
+});
+
+test('貼り付け用の Code.gs は、src から作り直した中身と同じ(直したのに作り直し忘れた、を防ぐ)', () => {
+  assert.equal(readFileSync(OUT, 'utf8'), buildCode(), 'src を直したら node schedule/build.mjs を実行する');
+});
+
+test('管理の操作: 鍵が違う・鍵がない・初回設定前 はすべて断り、何も保存しない', () => {
+  const { app } = setup();
+  const before = app.state.props.size;
+  for (const bad of ['wrong', '', null, undefined, 0, {}]) {
+    for (const action of ['init', 'create', 'delete', 'saveSettings', 'dayEvents', 'message']) {
+      assert.deepEqual(app.run('apiAdmin', bad, action, pollInput()), { ok: false, reason: 'forbidden' }, `${String(bad)} ${action}`);
+    }
+  }
+  assert.equal(app.state.props.size, before);
+  const fresh = loadApp({ now: NOW }); // まだ誰も開いていない(鍵がない)状態
+  for (const bad of [null, undefined, '']) assert.deepEqual(fresh.run('apiAdmin', bad, 'init'), { ok: false, reason: 'forbidden' });
+});
+
+test('管理の操作: 知らない操作名は断る', () => {
+  const { admin } = setup();
+  for (const action of ['nope', 'constructor', '__proto__', 'toString']) assert.equal(admin(action, {}).ok, false, action);
+});
+
+// ---------- 日程調整を作る・文面 ----------
+test('作成: 共有用URLと文面が返る。文面の候補は、カレンダーの予定を避けた時間帯になる', () => {
+  const { app, admin } = setup();
+  app.addEvent({ title: '既存の予定', s: day24(10, 30), e: day24(11) });
+  const made = admin('create', pollInput());
+  assert.equal(made.ok, true);
+  assert.match(made.poll.id, /^[0-9a-f]{16}$/);
+  assert.equal(made.poll.url, BASE + '?id=' + made.poll.id);
+  assert.equal(made.poll.status, 'open');
+  assert.equal(made.message, [
+    'お世話になっております。',
+    '',
+    'お打ち合わせの日程について、下記の日時でご都合はいかがでしょうか。',
+    '(所要時間:1時間)',
+    '場所:オンライン',
+    '',
+    '・12月24日(木) 11:00〜13:00',
+    '',
+    '下記のURLからご都合のよい日時を選んでいただくと、そのまま確定となります。',
+    made.poll.url,
+    '',
+    '合う日時がない場合は、お手数ですがその旨お知らせください。',
+    'どうぞよろしくお願いいたします。',
+  ].join('\n'));
+});
+
+test('作成: 入力がおかしいときは理由を返し、何も保存しない', () => {
+  const { app, admin } = setup();
+  const before = app.state.props.size;
+  const r = admin('create', pollInput({ title: '' }));
+  assert.equal(r.ok, false);
+  assert.equal(typeof r.error, 'string');
+  assert.equal(app.state.props.size, before);
+});
+
+test('設定: 名前・文面のひな形・共有URLを変えると、文面と相手の画面に反映される', () => {
+  const { app, admin } = setup();
+  const saved = admin('saveSettings', { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal' });
+  assert.equal(saved.ok, true);
+  const made = admin('create', pollInput());
+  assert.equal(made.poll.url, 'https://example.com/cal?id=' + made.poll.id);
+  assert.equal(made.message, '株式会社サンプル 上杉より\n・12月24日(木) 10:00〜13:00\nhttps://example.com/cal?id=' + made.poll.id);
+  assert.equal(admin('message', { id: made.poll.id }).message, made.message);
+  assert.equal(app.run('apiGuestLoad', made.poll.id).host, '株式会社サンプル 上杉');
+  assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal' });
+});
+
+test('設定: URLの入っていないひな形・https でない共有URL・長すぎる名前 は受け付けない', () => {
+  const { admin } = setup();
+  assert.equal(admin('saveSettings', { displayName: '', template: '候補です\n{候補日時}', baseUrl: '' }).ok, false);
+  assert.equal(admin('saveSettings', { displayName: '', template: '', baseUrl: 'http://example.com/x' }).ok, false);
+  assert.equal(admin('saveSettings', { displayName: '', template: '', baseUrl: 'javascript:alert(1)' }).ok, false);
+  assert.equal(admin('saveSettings', { displayName: 'あ'.repeat(61), template: '', baseUrl: '' }).ok, false);
+  assert.equal(admin('saveSettings', { displayName: '', template: '', baseUrl: '' }).ok, true); // 空は「はじめの設定に戻す」
+});
+
+// ---------- 相手の画面 ----------
+test('相手の画面: 件名・所要時間・場所と、選べる時刻が日ごとに出る', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput({ ranges: [{ d: '2026-12-24', f: '10:00', t: '11:30' }, { d: '2026-12-25', f: '15:00', t: '16:00' }] }));
+  assert.deepEqual(app.run('apiGuestLoad', poll.id), {
+    ok: true, title: 'お打ち合わせ', duration: '1時間', place: 'オンライン', host: '',
+    days: [
+      { label: '12月24日(木)', times: [{ v: '2026-12-24T10:00', t: '10:00' }, { v: '2026-12-24T10:30', t: '10:30' }] },
+      { label: '12月25日(金)', times: [{ v: '2026-12-25T15:00', t: '15:00' }] },
+    ],
+  });
+});
+
+test('相手の画面: 存在しないid・形のおかしいid は「見つからない」', () => {
+  const { app } = setup();
+  for (const id of ['0000000000000000', '', null, undefined, {}, 'ADMIN_KEY', '../x']) {
+    assert.deepEqual(app.run('apiGuestLoad', id), { ok: false, reason: 'notfound' }, String(id));
+  }
+});
+
+test('相手の画面: ふつうの予定と重なる時刻は出さない。終日の予定・断った予定・「予定なし」扱いの予定は気にしない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput()); // 10:00〜13:00 → 10:00, 10:30, 11:00, 11:30, 12:00
+  app.addEvent({ title: '祝日', s: jst(2026, 12, 24, 0), e: jst(2026, 12, 25, 0), allDay: true });
+  app.addEvent({ title: '断った会議', s: day24(10), e: day24(11), status: 'NO' });
+  app.addEvent({ title: '作業メモ', s: day24(11), e: day24(12), transparency: 'TRANSPARENT' });
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T10:00', '2026-12-24T10:30', '2026-12-24T11:00', '2026-12-24T11:30', '2026-12-24T12:00']);
+  app.addEvent({ title: '出席する会議', s: day24(10), e: day24(11), status: 'YES' });
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T11:00', '2026-12-24T11:30', '2026-12-24T12:00']);
+});
+
+test('相手の画面: 選べる時刻がすべて予定で埋まったら「空きなし」、日時が過ぎたら「終了」', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  app.addEvent({ title: '終日の外出', s: day24(9), e: day24(18) });
+  assert.equal(app.run('apiGuestLoad', poll.id).reason, 'full');
+  app.state.now = day24(13);
+  assert.equal(app.run('apiGuestLoad', poll.id).reason, 'expired');
+});
+
+// ---------- 予約(相手が日時を決める) ----------
+test('予約: カレンダーに予定が1件入る(題名・時間・場所・相手の情報・招待)', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  const r = app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(r.ok, true);
+  assert.equal(r.when, '12月24日(木) 11:00〜12:00');
+  assert.equal(new URL(r.gcal).searchParams.get('dates'), '20261224T020000Z/20261224T030000Z');
+  const made = app.created();
+  assert.equal(made.length, 1);
+  assert.equal(made[0].title, 'お打ち合わせ(ABC株式会社 山田 太郎様)');
+  assert.equal(made[0].s, day24(11));
+  assert.equal(made[0].e, day24(12));
+  assert.equal(made[0].options.location, 'オンライン');
+  assert.equal(made[0].options.guests, 'taro@example.com');
+  assert.equal(made[0].options.sendInvites, true);
+  for (const part of ['山田 太郎', 'ABC株式会社', 'taro@example.com', 'よろしくお願いします']) assert.ok(made[0].options.description.includes(part), part);
+});
+
+test('予約: メールアドレスなしなら、招待は送らない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput({ place: '' }));
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest({ email: '' }) }).ok, true);
+  const options = app.created()[0].options;
+  assert.equal(options.guests, undefined);
+  assert.notEqual(options.sendInvites, true);
+  assert.equal(options.location, undefined);
+});
+
+test('予約: 自分(持ち主)に確定のお知らせメールが届く', () => {
+  const { app, admin } = setup({ ownerEmail: 'me@example.com' });
+  const { poll } = admin('create', pollInput());
+  app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(app.state.mails.length, 1);
+  const mail = app.state.mails[0];
+  assert.equal(mail.to, 'me@example.com');
+  for (const part of ['お打ち合わせ', '12月24日(木) 11:00〜12:00', '山田 太郎']) assert.ok(mail.subject.includes(part), part);
+  for (const part of ['ABC株式会社', 'taro@example.com', 'よろしくお願いします']) assert.ok(mail.body.includes(part), part);
+});
+
+test('予約: お知らせメールが送れなくても、予約そのものは成立する', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  app.state.failMail = true;
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() }).ok, true);
+  assert.equal(app.created().length, 1);
+});
+
+test('予約(1人用): 確定したら締め切る。別の時刻でも2件目は入らない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(app.run('apiGuestLoad', poll.id).reason, 'booked');
+  assert.deepEqual(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T12:00', ...guest({ name: '別の人' }) }), { ok: false, reason: 'booked' });
+  assert.equal(app.created().length, 1);
+});
+
+test('予約(複数人用): 受付は続くが、埋まった時刻は次の人には出ず、同じ時刻は取れない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput({ mode: 'multi', ranges: [{ d: '2026-12-24', f: '10:00', t: '12:00' }] }));
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T10:00', ...guest() }).ok, true);
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T11:00']);
+  assert.deepEqual(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T10:00', ...guest({ name: '別の人' }) }), { ok: false, reason: 'taken' });
+  assert.deepEqual(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T10:30', ...guest({ name: '別の人' }) }), { ok: false, reason: 'taken' });
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest({ name: '別の人' }) }).ok, true);
+  assert.equal(app.created().length, 2);
+});
+
+test('予約: 候補にない時刻(範囲外・きざみ外・過ぎた時刻・予定と重なる・でたらめ)は入らない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput()); // 12/24 10:00〜13:00
+  app.addEvent({ title: '既存の予定', s: day24(12), e: day24(13) });
+  for (const start of ['2026-12-24T09:00', '2026-12-24T12:30', '2026-12-24T10:15', '2026-12-24T12:00', '2026-12-25T10:00', 'abc', '', null, undefined, 42]) {
+    assert.deepEqual(app.run('apiGuestBook', { id: poll.id, start, ...guest() }), { ok: false, reason: 'taken' }, String(start));
+  }
+  app.state.now = day24(10, 30);
+  assert.deepEqual(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T10:00', ...guest() }), { ok: false, reason: 'taken' });
+  assert.equal(app.created().length, 0);
+  assert.equal(app.state.mails.length, 0);
+});
+
+test('予約: 名前なし・メールの形がおかしい は理由つきで断り、カレンダーには入れない', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  for (const bad of [guest({ name: ' ' }), guest({ email: 'taro@' })]) {
+    const r = app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...bad });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'invalid');
+    assert.equal(typeof r.error, 'string');
+  }
+  assert.deepEqual(app.run('apiGuestBook', null), app.run('apiGuestBook', {}));
+  assert.equal(app.created().length, 0);
+});
+
+test('予約: 存在しない日程調整には入らない', () => {
+  const { app } = setup();
+  assert.deepEqual(app.run('apiGuestBook', { id: '0000000000000000', start: '2026-12-24T11:00', ...guest() }), { ok: false, reason: 'notfound' });
+});
+
+test('予約: 同時に押されても二重に入らないよう、順番待ち(ロック)の中で確かめてから予定を作り、終わったら必ず外す', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(app.created()[0].lockHeld, true);
+  assert.equal(app.state.lockHeld, false);
+  app.run('apiGuestBook', { id: poll.id, start: 'abc', ...guest() }); // 断るときも外す
+  assert.equal(app.state.lockHeld, false);
+});
+
+test('予約: カレンダーへの書き込みに失敗したら、失敗を返して受付中のままにする(確定扱いにしない)', () => {
+  const { app, admin } = setup();
+  const { poll } = admin('create', pollInput());
+  app.state.failCreateEvent = true;
+  const r = app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'error');
+  assert.equal(app.state.lockHeld, false);
+  assert.equal(app.state.mails.length, 0);
+  app.state.failCreateEvent = false;
+  assert.equal(app.run('apiGuestLoad', poll.id).ok, true);
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() }).ok, true);
+});
+
+// ---------- 管理ページの一覧 ----------
+test('一覧: 新しい順に並び、状態と、確定した相手の情報が出る', () => {
+  const { app, admin } = setup();
+  const a = admin('create', pollInput({ title: 'A社' })).poll;
+  app.state.now += 60000;
+  const b = admin('create', pollInput({ title: 'B社', ranges: [{ d: '2026-12-25', f: '10:00', t: '12:00' }] })).poll;
+  app.run('apiGuestBook', { id: a.id, start: '2026-12-24T11:00', ...guest() });
+  const init = admin('init');
+  assert.deepEqual(init.polls.map((p) => [p.title, p.status]), [['B社', 'open'], ['A社', 'booked']]);
+  assert.deepEqual(init.polls[0].lines, ['・12月25日(金) 10:00〜12:00']);
+  assert.equal(init.polls[0].url, BASE + '?id=' + b.id);
+  assert.deepEqual(init.polls[1].bookings, [{ when: '12月24日(木) 11:00〜12:00', name: '山田 太郎', company: 'ABC株式会社', email: 'taro@example.com', memo: 'よろしくお願いします' }]);
+  assert.equal(init.base, BASE);
+  assert.equal(init.owner, 'owner@example.com');
+  assert.equal(init.today, '2026-12-22'); // 画面の「今日」は、端末の時計ではなく日本時間で決める
+});
+
+test('削除: 日程調整と予約の記録が消え、相手の画面は「見つからない」になる', () => {
+  const { app, admin } = setup();
+  const keep = admin('create', pollInput({ title: '残す' })).poll;
+  const gone = admin('create', pollInput({ title: '消す', mode: 'multi' })).poll;
+  app.run('apiGuestBook', { id: gone.id, start: '2026-12-24T11:00', ...guest() });
+  assert.equal(admin('delete', { id: gone.id }).ok, true);
+  assert.deepEqual(admin('init').polls.map((p) => p.title), ['残す']);
+  assert.equal(app.run('apiGuestLoad', gone.id).reason, 'notfound');
+  assert.equal(app.run('apiGuestLoad', keep.id).ok, true);
+  assert.ok(![...app.state.props.keys()].some((k) => k.includes(gone.id)));
+});
+
+test('一覧: 終わってから60日を過ぎた日程調整は自動で片づける(それより新しいものは残す)', () => {
+  const { app, admin } = setup();
+  admin('create', pollInput({ title: '古い' }));
+  admin('create', pollInput({ title: '新しい', ranges: [{ d: '2027-02-20', f: '10:00', t: '12:00' }] }));
+  app.state.now = jst(2027, 2, 21, 12); // 古い方の終わり(12/24 13:00)から 59日
+  assert.equal(admin('init').polls.length, 2);
+  app.state.now = jst(2027, 2, 23, 12); // 61日
+  assert.deepEqual(admin('init').polls.map((p) => p.title), ['新しい']);
+});
+
+test('その日の予定: 管理ページで日付を選んだとき、カレンダーの予定を時刻順に見せる(断った予定は出さない)', () => {
+  const { app, admin } = setup();
+  app.addEvent({ title: '午後の会議', s: day24(14), e: day24(15, 30) });
+  app.addEvent({ title: '朝会', s: day24(9), e: day24(9, 30) });
+  app.addEvent({ title: '祝日', s: jst(2026, 12, 24, 0), e: jst(2026, 12, 25, 0), allDay: true });
+  app.addEvent({ title: '断った会議', s: day24(16), e: day24(17), status: 'NO' });
+  app.addEvent({ title: '翌日の予定', s: jst(2026, 12, 25, 10), e: jst(2026, 12, 25, 11) });
+  assert.deepEqual(admin('dayEvents', { date: '2026-12-24' }), {
+    ok: true,
+    events: [{ time: '終日', title: '祝日' }, { time: '9:00〜9:30', title: '朝会' }, { time: '14:00〜15:30', title: '午後の会議' }],
+  });
+  assert.equal(admin('dayEvents', { date: 'abc' }).ok, false);
+});
