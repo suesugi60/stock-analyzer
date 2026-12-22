@@ -16,7 +16,9 @@ export function loadApp(opt) {
   const state = {
     now: opt.now,
     props: new Map(),
-    events: [], // {id, title, s, e, allDay, status, transparency, options, lockHeld}
+    // カレンダー。1つ目がメイン。owned は「自分が持ち主」、false は見ているだけ(他の人のカレンダーなど)
+    calendars: [{ id: opt.ownerEmail || 'owner@example.com', name: opt.ownerEmail || 'owner@example.com', owned: true }],
+    events: [], // {id, cal, title, s, e, allDay, status, transparency, options, lockHeld}
     mails: [], // {to, subject, body}
     lockHeld: false,
     failCreateEvent: false,
@@ -37,19 +39,23 @@ export function loadApp(opt) {
     getMyStatus: () => GuestStatus[raw.status || 'OWNER'],
     getTransparency: () => EventTransparency[raw.transparency || 'OPAQUE'],
   });
-  const calendar = {
+  const calendarOf = (cal) => ({
+    getId: () => cal.id,
+    getName: () => cal.name,
+    isOwnedByMe: () => !!cal.owned,
     getEvents(start, end) {
       if (!isDate(start) || !isDate(end)) throw new Error('getEvents: 日時は Date で渡す');
-      return state.events.filter((ev) => ev.s < end.getTime() && ev.e > start.getTime()).map(eventOf);
+      return state.events.filter((ev) => ev.cal === cal.id && ev.s < end.getTime() && ev.e > start.getTime()).map(eventOf);
     },
     createEvent(title, start, end, options) {
       if (typeof title !== 'string' || !isDate(start) || !isDate(end)) throw new Error('createEvent: 引数の型が違う');
+      if (!cal.owned) throw new Error('createEvent: このカレンダーには書き込めない');
       if (state.failCreateEvent) throw new Error('カレンダーに書き込めません(テスト用の失敗)');
-      const raw = { id: 'ev' + (state.events.length + 1) + '@google.com', title, s: start.getTime(), e: end.getTime(), options: { ...(options || {}) }, lockHeld: state.lockHeld, created: true };
+      const raw = { id: 'ev' + (state.events.length + 1) + '@google.com', cal: cal.id, title, s: start.getTime(), e: end.getTime(), options: { ...(options || {}) }, lockHeld: state.lockHeld, created: true };
       state.events.push(raw);
       return eventOf(raw);
     },
-  };
+  });
 
   const store = {
     getProperty: (k) => (state.props.has(k) ? state.props.get(k) : null),
@@ -71,7 +77,14 @@ export function loadApp(opt) {
   const sandbox = {
     PropertiesService: { getScriptProperties: () => store },
     LockService: { getScriptLock: () => lock },
-    CalendarApp: { getDefaultCalendar: () => calendar, GuestStatus, EventTransparency },
+    CalendarApp: {
+      getDefaultCalendar: () => calendarOf(state.calendars[0]),
+      getAllCalendars: () => state.calendars.map(calendarOf),
+      getAllOwnedCalendars: () => state.calendars.filter((c) => c.owned).map(calendarOf),
+      getCalendarById: (id) => { const cal = state.calendars.find((c) => c.id === id); return cal ? calendarOf(cal) : null; },
+      GuestStatus,
+      EventTransparency,
+    },
     MailApp: {
       sendEmail(to, subject, body) {
         if (state.failMail) throw new Error('メールを送れません(テスト用の失敗)');
@@ -107,8 +120,10 @@ export function loadApp(opt) {
       const m = /var BOOT = (.*?);<\/script>/.exec(out.html);
       return { title: out.title, html: out.html, meta: out.meta, boot: m ? JSON.parse(m[1]) : undefined };
     },
-    /** カレンダーにもとからある予定を足す。 */
-    addEvent(raw) { state.events.push({ id: 'pre' + (state.events.length + 1), ...raw }); },
+    /** カレンダーにもとからある予定を足す。cal を省くとメインのカレンダー。 */
+    addEvent(raw) { state.events.push({ id: 'pre' + (state.events.length + 1), cal: state.calendars[0].id, ...raw }); },
+    /** カレンダーを足す(owned: 自分が持ち主か)。 */
+    addCalendar(cal) { state.calendars.push(cal); },
     /** このシステムが作った予定だけ。 */
     created: () => state.events.filter((ev) => ev.created),
     /** 外から呼べる関数(名前が _ で終わらないトップレベル関数)の名前。 */

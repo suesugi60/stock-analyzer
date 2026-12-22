@@ -144,7 +144,7 @@ test('設定: 名前・文面のひな形・共有URLを変えると、文面と
   assert.equal(made.message, '株式会社サンプル 上杉より\n・12月24日(木) 10:00〜13:00\nhttps://example.com/cal?id=' + made.poll.id);
   assert.equal(admin('message', { id: made.poll.id }).message, made.message);
   assert.equal(app.run('apiGuestLoad', made.poll.id).host, '株式会社サンプル 上杉');
-  assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal' });
+  assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal', target: 'owner@example.com', watch: ['owner@example.com'] });
 });
 
 test('設定: URLの入っていないひな形・https でない共有URL・長すぎる名前 は受け付けない', () => {
@@ -370,4 +370,98 @@ test('その日の予定: 管理ページで日付を選んだとき、カレン
     events: [{ time: '終日', title: '祝日' }, { time: '9:00〜9:30', title: '朝会' }, { time: '14:00〜15:30', title: '午後の会議' }],
   });
   assert.equal(admin('dayEvents', { date: 'abc' }).ok, false);
+});
+
+// ---------- カレンダーが複数あるとき ----------
+/** メインのほかに、自分の「仕事」カレンダーと、見ているだけの「同僚」カレンダーがある状態。 */
+function setupCalendars() {
+  const env = setup();
+  env.app.addCalendar({ id: 'work@group.calendar.google.com', name: '仕事', owned: true });
+  env.app.addCalendar({ id: 'colleague@example.com', name: '同僚', owned: false });
+  return env;
+}
+
+test('カレンダー: 何も設定しなければ、自分が持ち主のカレンダーすべての予定を避ける(見ているだけのカレンダーは気にしない)', () => {
+  const { app, admin } = setupCalendars();
+  const { poll } = admin('create', pollInput({ ranges: [{ d: '2026-12-24', f: '10:00', t: '12:00' }] })); // 10:00, 10:30, 11:00
+  app.addEvent({ cal: 'colleague@example.com', title: '同僚の会議', s: day24(10), e: day24(12) });
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T10:00', '2026-12-24T10:30', '2026-12-24T11:00']);
+  app.addEvent({ cal: 'work@group.calendar.google.com', title: '仕事の予定', s: day24(10), e: day24(11) });
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T11:00']);
+});
+
+test('カレンダー: 一覧と、いまの設定(予定を入れる先・空きの確認に使うもの)が管理ページに渡る', () => {
+  const { admin } = setupCalendars();
+  const init = admin('init');
+  assert.deepEqual(init.calendars, [
+    { id: 'owner@example.com', name: 'owner@example.com', owned: true },
+    { id: 'work@group.calendar.google.com', name: '仕事', owned: true },
+    { id: 'colleague@example.com', name: '同僚', owned: false },
+  ]);
+  assert.equal(init.settings.target, 'owner@example.com');
+  assert.deepEqual(init.settings.watch, ['owner@example.com', 'work@group.calendar.google.com']);
+});
+
+test('カレンダー: 空きの確認に使うカレンダーを選び直すと、その通りに避ける', () => {
+  const { app, admin } = setupCalendars();
+  const { poll } = admin('create', pollInput({ ranges: [{ d: '2026-12-24', f: '10:00', t: '12:00' }] }));
+  app.addEvent({ cal: 'work@group.calendar.google.com', title: '仕事の予定', s: day24(10), e: day24(11) });
+  app.addEvent({ cal: 'colleague@example.com', title: '同僚の会議', s: day24(11), e: day24(12) });
+  assert.equal(admin('saveSettings', { watch: ['owner@example.com', 'colleague@example.com'] }).ok, true);
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T10:00']); // 仕事は見ない・同僚は見る
+  assert.deepEqual(admin('init').settings.watch, ['owner@example.com', 'colleague@example.com']);
+});
+
+test('カレンダー: 予定を入れる先を変えると、そこに予定が入る。入れる先は、確認の対象から外していても必ず避ける', () => {
+  const { app, admin } = setupCalendars();
+  assert.equal(admin('saveSettings', { target: 'work@group.calendar.google.com', watch: [] }).ok, true);
+  const { poll } = admin('create', pollInput({ mode: 'multi', ranges: [{ d: '2026-12-24', f: '10:00', t: '12:00' }] }));
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T10:00', ...guest() }).ok, true);
+  assert.equal(app.created()[0].cal, 'work@group.calendar.google.com');
+  assert.deepEqual(timesOf(app.run('apiGuestLoad', poll.id)), ['2026-12-24T11:00']); // 入れた予定の時間は、次の人には出ない
+  assert.equal(admin('init').settings.target, 'work@group.calendar.google.com');
+});
+
+test('カレンダー: 設定で名前だけ保存しても、カレンダーの設定は変わらない', () => {
+  const { admin } = setupCalendars();
+  admin('saveSettings', { target: 'work@group.calendar.google.com', watch: ['colleague@example.com'] });
+  admin('saveSettings', { displayName: '上杉', template: '', baseUrl: '' });
+  const s = admin('init').settings;
+  assert.equal(s.target, 'work@group.calendar.google.com');
+  assert.deepEqual(s.watch, ['colleague@example.com']);
+  assert.equal(s.displayName, '上杉');
+  admin('saveSettings', { watch: ['owner@example.com'] }); // 逆に、カレンダーだけ保存しても名前は消えない
+  assert.equal(admin('init').settings.displayName, '上杉');
+});
+
+test('カレンダー: 書き込めないカレンダー・存在しないカレンダーは、予定を入れる先に選べない。確認の対象に知らないものを混ぜても断る', () => {
+  const { admin } = setupCalendars();
+  assert.equal(admin('saveSettings', { target: 'colleague@example.com' }).ok, false);
+  assert.equal(admin('saveSettings', { target: 'nobody@example.com' }).ok, false);
+  assert.equal(admin('saveSettings', { watch: ['nobody@example.com'] }).ok, false);
+  assert.equal(admin('saveSettings', { watch: 'owner@example.com' }).ok, false);
+  assert.equal(admin('init').settings.target, 'owner@example.com');
+});
+
+test('カレンダー: 設定したあとでカレンダーが無くなっても止まらない(無くなったものは飛ばし、予定はメインに入れる)', () => {
+  const { app, admin } = setupCalendars();
+  admin('saveSettings', { target: 'work@group.calendar.google.com', watch: ['work@group.calendar.google.com', 'colleague@example.com'] });
+  const { poll } = admin('create', pollInput());
+  app.state.calendars.splice(1, 2); // 「仕事」と「同僚」が無くなった
+  assert.equal(app.run('apiGuestLoad', poll.id).ok, true);
+  assert.equal(app.run('apiGuestBook', { id: poll.id, start: '2026-12-24T11:00', ...guest() }).ok, true);
+  assert.equal(app.created()[0].cal, 'owner@example.com');
+  assert.equal(admin('init').settings.target, 'owner@example.com');
+});
+
+test('カレンダー: その日の予定は、確認に使うカレンダーすべてから集める。同じ予定が2つのカレンダーにあっても1回だけ出す', () => {
+  const { app, admin } = setupCalendars();
+  app.addEvent({ title: '共有の会議', s: day24(10), e: day24(11) });
+  app.addEvent({ cal: 'work@group.calendar.google.com', title: '共有の会議', s: day24(10), e: day24(11) });
+  app.addEvent({ cal: 'work@group.calendar.google.com', title: '仕事の予定', s: day24(13), e: day24(14) });
+  app.addEvent({ cal: 'colleague@example.com', title: '同僚の会議', s: day24(15), e: day24(16) });
+  assert.deepEqual(admin('dayEvents', { date: '2026-12-24' }).events, [
+    { time: '10:00〜11:00', title: '共有の会議' },
+    { time: '13:00〜14:00', title: '仕事の予定' },
+  ]);
 });

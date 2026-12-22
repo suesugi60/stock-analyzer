@@ -6,7 +6,7 @@
 //
 // 保存先(スクリプトのプロパティ):
 //   ADMIN_KEY          管理ページ用の鍵
-//   SETTINGS           {displayName, template, baseUrl}
+//   SETTINGS           {displayName, template, baseUrl, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
 //   P_<id>             日程調整 {id, title, duration, place, mode, ranges:[{s,e}], created}
 //   B_<id>_<開始時刻>   予約 {start, name, company, email, memo, at, eventId}
 
@@ -93,7 +93,7 @@ function apiGuestBook(req) {
       var options = { description: describe_(b) };
       if (poll.place) options.location = poll.place;
       if (b.email) { options.guests = b.email; options.sendInvites = true; }
-      var ev = CalendarApp.getDefaultCalendar().createEvent(CORE_.eventTitle(poll.title, b), new Date(start), new Date(end), options);
+      var ev = targetCalendar_().createEvent(CORE_.eventTitle(poll.title, b), new Date(start), new Date(end), options);
       record.eventId = String(ev.getId());
       props.setProperty(bookingKey, JSON.stringify(record));
     } catch (err) {
@@ -155,7 +155,7 @@ var ADMIN_ACTIONS_ = {
     var now = Date.now();
     var polls = allPolls_().map(function (poll) { return summary_(poll, now); });
     return {
-      ok: true, polls: polls, settings: settings_(), defaultTemplate: CORE_.DEFAULT_TEMPLATE, base: baseUrl_(),
+      ok: true, polls: polls, settings: shownSettings_(), calendars: calendarList_(), defaultTemplate: CORE_.DEFAULT_TEMPLATE, base: baseUrl_(),
       owner: Session.getEffectiveUser().getEmail(),
       today: CORE_.toLocal(now).slice(0, 10), // 画面の「今日」は端末の時計ではなく日本時間で決める
     };
@@ -185,29 +185,55 @@ var ADMIN_ACTIONS_ = {
     return { ok: true };
   },
 
+  /** 渡された項目だけを変える(渡されなかった項目は、いまのまま)。 */
   saveSettings: function (payload) {
-    var name = typeof payload.displayName === 'string' ? payload.displayName.trim() : '';
-    var template = typeof payload.template === 'string' ? payload.template.replace(/\r\n?/g, '\n').trim() : '';
-    var baseUrl = typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '';
+    var now = settings_();
+    var given = function (k) { return payload[k] !== undefined; };
+    var name = given('displayName') ? (typeof payload.displayName === 'string' ? payload.displayName.trim() : '') : now.displayName;
+    var template = given('template') ? (typeof payload.template === 'string' ? payload.template.replace(/\r\n?/g, '\n').trim() : '') : now.template;
+    var baseUrl = given('baseUrl') ? (typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '') : now.baseUrl;
+    var target = now.target, watch = now.watch;
     if (name.length > 60) return { ok: false, error: '名前は60文字までにしてください。' };
     if (template.length > 3000) return { ok: false, error: '文面のひな形は3000文字までにしてください。' };
     if (template && template.indexOf('{URL}') < 0) return { ok: false, error: '文面のひな形には {URL} を入れてください(相手が日時を選ぶページのURLが入ります)。' };
     if (baseUrl && !/^https:\/\/[^\s?#]+$/.test(baseUrl)) return { ok: false, error: '共有URLは https:// で始まるURLにしてください。' };
-    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ displayName: name, template: template, baseUrl: baseUrl }));
-    return { ok: true, settings: settings_(), base: baseUrl_() };
+    if (given('target') || given('watch')) {
+      var list = calendarList_();
+      var known = function (id, ownedOnly) {
+        return typeof id === 'string' && list.some(function (c) { return c.id === id && (!ownedOnly || c.owned); });
+      };
+      if (given('target')) {
+        if (payload.target !== '' && !known(payload.target, true)) return { ok: false, error: '予定を入れるカレンダーは、自分が書き込めるカレンダーから選んでください。' };
+        target = payload.target;
+      }
+      if (given('watch')) {
+        if (!Array.isArray(payload.watch) || !payload.watch.every(function (id) { return known(id, false); })) {
+          return { ok: false, error: '空きの確認に使うカレンダーの指定が正しくありません。ページを開き直してから、もう一度お試しください。' };
+        }
+        watch = payload.watch.slice();
+      }
+    }
+    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ displayName: name, template: template, baseUrl: baseUrl, target: target, watch: watch }));
+    return { ok: true, settings: shownSettings_(), base: baseUrl_() };
   },
 
   /** 管理ページで日付を選んだとき、その日のカレンダーの予定を見せる(候補を決める参考用)。 */
   dayEvents: function (payload) {
     var from = CORE_.toMs(payload.date + 'T00:00');
     if (isNaN(from)) return { ok: false, error: '日付が正しくありません。' };
-    var events = CalendarApp.getDefaultCalendar().getEvents(new Date(from), new Date(from + 24 * 60 * CORE_.MIN));
-    var list = [];
-    events.forEach(function (ev) {
-      if (declined_(ev)) return;
-      var allDay = ev.isAllDayEvent();
-      var s = ev.getStartTime().getTime(), e = ev.getEndTime().getTime();
-      list.push({ order: allDay ? -1 : s, time: allDay ? '終日' : CORE_.fmtTime(Math.max(s, from)) + '〜' + CORE_.fmtTime(e), title: String(ev.getTitle() || '(題名なし)') });
+    var to = from + 24 * 60 * CORE_.MIN;
+    var list = [], seen = {};
+    watchCalendars_().forEach(function (cal) {
+      eventsOf_(cal, from, to).forEach(function (ev) {
+        if (declined_(ev)) return;
+        var allDay = ev.isAllDayEvent();
+        var s = ev.getStartTime().getTime(), e = ev.getEndTime().getTime();
+        var item = { order: allDay ? -1 : s, time: allDay ? '終日' : CORE_.fmtTime(Math.max(s, from)) + '〜' + CORE_.fmtTime(e), title: String(ev.getTitle() || '(題名なし)') };
+        var key = item.order + '|' + item.time + '|' + item.title; // 同じ予定が2つのカレンダーにあっても1回だけ出す
+        if (seen[key]) return;
+        seen[key] = true;
+        list.push(item);
+      });
     });
     list.sort(function (a, b) { return a.order - b.order; });
     return { ok: true, events: list.map(function (x) { return { time: x.time, title: x.title }; }) };
@@ -227,7 +253,70 @@ function newId_() { return hex_().slice(0, 16); }
 function settings_() {
   var s = {};
   try { s = JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}') || {}; } catch (err) { s = {}; }
-  return { displayName: s.displayName || '', template: s.template || '', baseUrl: s.baseUrl || '' };
+  return {
+    displayName: s.displayName || '', template: s.template || '', baseUrl: s.baseUrl || '',
+    target: typeof s.target === 'string' ? s.target : '', // '' はメインのカレンダー
+    watch: Array.isArray(s.watch) ? s.watch : null, // null は「自分が持ち主のカレンダーすべて」
+  };
+}
+
+// ---------- カレンダー ----------
+/** 予定を入れるカレンダー。設定したものが無くなっていたら、メインのカレンダー。 */
+function targetCalendar_() {
+  var id = settings_().target;
+  var cal = null;
+  if (id) { try { cal = CalendarApp.getCalendarById(id); } catch (err) { cal = null; } }
+  return cal && cal.isOwnedByMe() ? cal : CalendarApp.getDefaultCalendar();
+}
+
+/** 空きの確認に使うカレンダー。予定を入れるカレンダーは必ず含める。無くなったカレンダーは飛ばす。 */
+function watchCalendars_() {
+  var watch = settings_().watch;
+  var target = targetCalendar_();
+  var out = [target], seen = {};
+  seen[target.getId()] = true;
+  var add = function (cal) {
+    if (!cal || seen[cal.getId()]) return;
+    seen[cal.getId()] = true;
+    out.push(cal);
+  };
+  if (watch) {
+    watch.forEach(function (id) { try { add(CalendarApp.getCalendarById(id)); } catch (err) { /* 見られなくなったカレンダーは飛ばす */ } });
+  } else {
+    try { CalendarApp.getAllOwnedCalendars().forEach(add); } catch (err) { /* メインだけで続ける */ }
+  }
+  return out;
+}
+
+function eventsOf_(cal, from, to) {
+  try { return cal.getEvents(new Date(from), new Date(to)); } catch (err) { return []; }
+}
+
+/** 管理ページに見せるカレンダーの一覧(メインを先頭に)。 */
+function calendarList_() {
+  var main = CalendarApp.getDefaultCalendar();
+  var list = [{ id: main.getId(), name: String(main.getName()), owned: true }];
+  try {
+    CalendarApp.getAllCalendars().forEach(function (cal) {
+      if (cal.getId() === main.getId()) return;
+      list.push({ id: cal.getId(), name: String(cal.getName()), owned: !!cal.isOwnedByMe() });
+    });
+  } catch (err) { /* メインだけで続ける */ }
+  return list;
+}
+
+/** 管理ページに見せる設定。カレンダーは、いま実際に使われるもの(無くなったものを除く)を返す。 */
+function shownSettings_() {
+  var s = settings_();
+  var target = targetCalendar_().getId();
+  var watch;
+  if (s.watch) {
+    var list = calendarList_();
+    watch = s.watch.filter(function (id) { return list.some(function (c) { return c.id === id; }); });
+  } else {
+    watch = watchCalendars_().map(function (cal) { return cal.getId(); });
+  }
+  return { displayName: s.displayName, template: s.template, baseUrl: s.baseUrl, target: target, watch: watch };
 }
 
 /** 共有するURLの土台。設定で上書きしていなければ、このウェブアプリ自身のURL。 */
@@ -287,12 +376,14 @@ function markedFree_(ev) {
   try { var tr = ev.getTransparency(); return tr === CalendarApp.EventTransparency.TRANSPARENT || String(tr) === 'TRANSPARENT'; } catch (err) { return false; }
 }
 
-/** カレンダーの「ふさがっている時間」。終日の予定・断った予定・「予定なし」扱いの予定は数えない。 */
+/** 確認に使うカレンダーの「ふさがっている時間」。終日の予定・断った予定・「予定なし」扱いの予定は数えない。 */
 function busy_(from, to) {
   var out = [];
-  CalendarApp.getDefaultCalendar().getEvents(new Date(from), new Date(to)).forEach(function (ev) {
-    if (ev.isAllDayEvent() || declined_(ev) || markedFree_(ev)) return;
-    out.push({ s: ev.getStartTime().getTime(), e: ev.getEndTime().getTime() });
+  watchCalendars_().forEach(function (cal) {
+    eventsOf_(cal, from, to).forEach(function (ev) {
+      if (ev.isAllDayEvent() || declined_(ev) || markedFree_(ev)) return;
+      out.push({ s: ev.getStartTime().getTime(), e: ev.getEndTime().getTime() });
+    });
   });
   return out;
 }

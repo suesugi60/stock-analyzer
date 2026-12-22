@@ -53,8 +53,8 @@ input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea { width: 100%; min-width: 0; min-height: 46px; padding: 9px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 input[readonly] { background: var(--bg-soft); color: var(--muted); }
 textarea { line-height: 1.7; resize: vertical; }
-input[type="radio"] { width: 20px; min-height: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--accent); }
-.radio { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+input[type="radio"], input[type="checkbox"] { width: 20px; min-height: 20px; height: 20px; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.radio { display: flex; align-items: center; gap: 10px; min-height: 40px; overflow-wrap: anywhere; }
 
 button, a.button { cursor: pointer; min-height: 46px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; text-align: center; }
 button.primary, a.button.primary { min-height: 52px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }

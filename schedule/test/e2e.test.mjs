@@ -228,3 +228,44 @@ test('管理ページ(スマホ幅): 横にはみ出さない', async () => {
   const overflow = await admin.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(overflow, 0);
 });
+
+test('管理ページ: 設定で、空きの確認に使うカレンダーと、予定を入れるカレンダーを選べる', async () => {
+  srv.app.addCalendar({ id: 'work@group.calendar.google.com', name: '仕事', owned: true });
+  srv.app.addCalendar({ id: 'colleague@example.com', name: '同僚', owned: false });
+  srv.app.addEvent({ cal: 'colleague@example.com', title: '同僚の会議', s: jst(2026, 12, 24, 10), e: jst(2026, 12, 24, 12) });
+  const admin = await openAdmin();
+  await admin.locator('#settings > summary').click();
+  const check = (id) => admin.locator(`#s-watch input[value="${id}"]`);
+  assert.equal(await check('work@group.calendar.google.com').isChecked(), true); // 自分のカレンダーは、はじめから確認する
+  assert.equal(await check('colleague@example.com').isChecked(), false); // 見ているだけのカレンダーは、はじめは確認しない
+  assert.equal(await check('owner@example.com').isDisabled(), true); // 予定を入れるカレンダーは外せない
+  assert.deepEqual(await admin.locator('#s-target option').allTextContents(), ['owner@example.com', '仕事']); // 書き込めないものは選べない
+
+  await check('colleague@example.com').check();
+  await admin.locator('#s-target').selectOption('work@group.calendar.google.com');
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: '保存しました' }).waitFor();
+  assert.ok((await admin.locator('#owner').textContent()).includes('仕事'));
+
+  const guest = await open(await createPoll(admin)); // 12/24 10:00〜13:00
+  await guest.locator('.time').first().waitFor();
+  assert.deepEqual(await guest.locator('.time').allTextContents(), ['12:00']); // 同僚の会議(10:00〜12:00)を避ける
+  await guest.locator('.time').first().click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  await guest.locator('#g-submit').click();
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(srv.app.created()[0].cal, 'work@group.calendar.google.com');
+});
+
+test('管理ページ: 名前だけ保存したときは、カレンダーの設定を「はじめのまま」に保つ(あとで足した自分のカレンダーも確認の対象になる)', async () => {
+  const admin = await openAdmin();
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-name').fill('上杉');
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: '保存しました' }).waitFor();
+  srv.app.addCalendar({ id: 'later@group.calendar.google.com', name: 'あとで作ったカレンダー', owned: true });
+  srv.app.addEvent({ cal: 'later@group.calendar.google.com', title: '新しい予定', s: jst(2026, 12, 24, 10), e: jst(2026, 12, 24, 12) });
+  const guest = await open(await createPoll(admin)); // 12/24 10:00〜13:00
+  await guest.locator('.time').first().waitFor();
+  assert.deepEqual(await guest.locator('.time').allTextContents(), ['12:00']);
+});

@@ -76,11 +76,18 @@
   </section>
 
   <details class="card" id="settings">
-    <summary>設定(名前・文面のひな形)</summary>
+    <summary>設定(名前・カレンダー・文面)</summary>
     <div class="stack">
     <label class="field"><span>あなたの名前 <i>(会社名を入れてもよい)</i></span>
       <input id="s-name" maxlength="60" placeholder="例: 株式会社サンプル 山田">
       <small>文面の最後と、相手の画面のいちばん上に出ます。</small></label>
+    <label class="field"><span>予定を入れるカレンダー</span>
+      <select id="s-target"></select></label>
+    <fieldset class="field">
+      <legend>空き時間の確認に使うカレンダー</legend>
+      <div id="s-watch"></div>
+      <small>チェックを入れたカレンダーに予定がある時間は、相手の候補から外れます。予定を入れるカレンダーは、必ず確認します。</small>
+    </fieldset>
     <label class="field"><span>文面のひな形</span>
       <textarea id="s-template" rows="14"></textarea>
       <small class="keys">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>
@@ -108,6 +115,8 @@
   var defaultTemplate = '';
   var polls = [];
   var dayCache = {}; // 日付 → その日の予定の文
+  var calendars = []; // {id, name, owned}
+  var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)
   var STATUS = { open: '受付中', booked: '確定', expired: '終了' };
 
   function admin(action, payload) {
@@ -270,23 +279,60 @@
   $('copy-admin').addEventListener('click', function () { copyText($('admin-url').value, $('copy-admin')); });
 
   // ---------- 設定 ----------
+  function watchBoxes() { return Array.prototype.slice.call($('s-watch').querySelectorAll('input')); }
+  function checkedWatch() { return watchBoxes().filter(function (b) { return b.checked; }).map(function (b) { return b.value; }); }
+  /** 予定を入れるカレンダーは、必ず確認の対象にする(チェックを外せないようにする)。 */
+  function lockTarget() {
+    watchBoxes().forEach(function (b) {
+      var isTarget = b.value === $('s-target').value;
+      if (isTarget) b.checked = true;
+      else if (b.disabled) b.checked = saved.watch.indexOf(b.value) >= 0; // 入れる先から外れたら、保存されている状態に戻す
+      b.disabled = isTarget;
+    });
+  }
   function fillSettings(s) {
     $('s-name').value = s.displayName;
     $('s-template').value = s.template || defaultTemplate;
     $('s-base').value = s.baseUrl;
+    saved = { target: s.target, watch: s.watch.slice() };
+    $('s-target').textContent = '';
+    $('s-watch').textContent = '';
+    calendars.forEach(function (c) {
+      if (c.owned) {
+        var opt = el('option', { value: c.id, text: c.name });
+        if (c.id === s.target) opt.selected = true;
+        $('s-target').appendChild(opt);
+      }
+      var box = el('input', { type: 'checkbox', value: c.id });
+      box.checked = s.watch.indexOf(c.id) >= 0;
+      $('s-watch').appendChild(el('label', { class: 'radio' }, [box, document.createTextNode(c.name)]));
+    });
+    lockTarget();
+    var target = calendars.filter(function (c) { return c.id === s.target; })[0];
+    $('owner').textContent = target ? '予定は「' + target.name + '」のGoogleカレンダーに入ります。' : '';
   }
+  function sameSet(a, b) { return a.length === b.length && a.every(function (x) { return b.indexOf(x) >= 0; }); }
+  $('s-target').addEventListener('change', lockTarget);
   function checkBase(base, s) { $('base-warn').hidden = !!s.baseUrl || /\/exec$/.test(base); }
   $('s-reset').addEventListener('click', function () { $('s-template').value = defaultTemplate; $('s-status').textContent = 'はじめの文面に戻しました。「設定を保存」を押すと反映されます。'; });
   $('s-save').addEventListener('click', function () {
     var template = $('s-template').value.replace(/\r\n?/g, '\n').trim();
     $('s-save').disabled = true; $('s-status').textContent = '保存しています…';
-    admin('saveSettings', { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value })
+    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value };
+    // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)
+    var watchNow = checkedWatch();
+    var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);
+    if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;
+    if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;
+    admin('saveSettings', payload)
       .catch(offline).then(function (r) {
         $('s-save').disabled = false;
         if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }
         fillSettings(r.settings);
         checkBase(r.base, r.settings);
-        $('s-status').textContent = '保存しました。次に作る日程調整から使われます。';
+        $('s-status').textContent = '保存しました。';
+        dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す
+        Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), showDayEvents);
         admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {});
       });
   });
@@ -306,7 +352,7 @@
     today = r.today;
     defaultTemplate = r.defaultTemplate;
     polls = r.polls;
-    $('owner').textContent = r.owner ? '予定は ' + r.owner + ' のGoogleカレンダーに入ります。' : '';
+    calendars = r.calendars;
     fillSettings(r.settings);
     checkBase(r.base, r.settings);
     renderPolls();
