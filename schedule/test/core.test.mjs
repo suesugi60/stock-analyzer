@@ -68,6 +68,12 @@ test('cleanRanges: 終わりが始まりより前・所要時間より短い・�
   assert.equal(C.cleanRanges(many.slice(0, 30), 60).ranges.length, 30);
 });
 
+test('cleanRanges: 所要時間に足りるかどうかは、つなげたあとの長さで決める', () => {
+  const joined = C.cleanRanges([{ d: '2026-12-24', f: '10:00', t: '10:30' }, { d: '2026-12-24', f: '10:30', t: '11:00' }], 60);
+  assert.deepEqual(joined.ranges, [{ s: '2026-12-24T10:00', e: '2026-12-24T11:00' }]); // 30分 + 30分 = 1時間
+  assert.ok(C.cleanRanges([{ d: '2026-12-24', f: '10:00', t: '10:30' }, { d: '2026-12-24', f: '11:00', t: '11:30' }], 60).error); // 離れていれば足りない
+});
+
 // ---------- 選べる開始時刻 ----------
 const R = (s, e) => ({ s, e });
 const day = (h, mi = 0) => jst(2026, 12, 24, h, mi);
@@ -102,11 +108,23 @@ test('openStarts: 複数の時間帯は早い順にまとめて出す', () => {
   assert.deepEqual(got, [day(10), jst(2026, 12, 25, 13)]);
 });
 
+test('openStarts: 所要時間が15分のときは、15分きざみで出す', () => {
+  assert.deepEqual(C.openStarts([R('2026-12-24T10:00', '2026-12-24T11:00')], 15, [], before), [day(10), day(10, 15), day(10, 30), day(10, 45)]);
+});
+
 // ---------- 文面 ----------
 test('windowsOf: 続いている開始時刻を「何時〜何時」の時間帯にまとめる', () => {
   const starts = [day(10), day(10, 30), day(11), day(14)];
   assert.deepEqual(C.windowsOf(starts, 60), [{ s: day(10), e: day(12) }, { s: day(14), e: day(15) }]);
   assert.deepEqual(C.windowsOf([], 60), []);
+});
+
+test('windowsOf: あいだに選べない時間があれば、つなげない(ふさがっている時間を空いているように見せない)', () => {
+  const busy = [{ s: day(10, 15), e: day(10, 30) }];
+  const starts = C.openStarts([R('2026-12-24T10:00', '2026-12-24T11:00')], 15, busy, before);
+  assert.deepEqual(starts, [day(10), day(10, 30), day(10, 45)]);
+  assert.deepEqual(C.windowsOf(starts, 15), [{ s: day(10), e: day(10, 15) }, { s: day(10, 30), e: day(11) }]);
+  assert.deepEqual(C.windowsOf([day(10), day(10, 30)], 45), [{ s: day(10), e: day(11, 15) }]); // 重なっていればつなげる
 });
 
 test('candidateLines: 日ごとに1行、同じ日の時間帯は「、」でつなぐ', () => {
@@ -124,6 +142,10 @@ test('buildMessage: ひな形の { } を置き換える', () => {
 test('buildMessage: 中身が空の項目を含む行は、行ごと消す(「場所:」だけ残らない)', () => {
   const text = C.buildMessage('こんにちは\n場所:{場所}\n{URL}\n\n{名前}', { 場所: '', URL: 'https://example.com', 名前: '' });
   assert.equal(text, 'こんにちは\nhttps://example.com');
+});
+
+test('buildMessage: {URL} の入った行は、同じ行のほかの項目が空でも消さない(URLのない文面を送ってしまうのを防ぐ)', () => {
+  assert.equal(C.buildMessage('場所:{場所} / {URL}\nよろしく', { 場所: '', URL: 'https://example.com' }), '場所: / https://example.com\nよろしく');
 });
 
 test('buildMessage: 置き換える中身に { } が入っていても、もう一度は置き換えない', () => {
@@ -148,6 +170,19 @@ test('checkBooking: メールは空でもよいが、入れるなら正しい形
   for (const bad of ['taro', 'taro@', '@example.com', 'a@b', 'a@example.com,b@example.com', 'a b@example.com', 'a@example.com\nBcc: x@example.com']) {
     assert.ok(C.checkBooking({ name: '山田', email: bad }).error, bad);
   }
+});
+
+test('checkBooking: メールは、点が続く・点で始まる/終わる・全角文字が入る なども受け付けない(カレンダーの招待で失敗する形)', () => {
+  for (const bad of ['a@b..c', '.a@example.com', 'a.@example.com', 'a..b@example.com', 'a@example.com.', 'a@.example.com', '山田@example.jp', 'a@例え.jp', 'a\u200b@example.com', 'a@-example.com']) {
+    assert.ok(C.checkBooking({ name: '山田', email: bad }).error, bad);
+  }
+  for (const good of ['taro@example.com', 'taro.yamada+work@mail.example.co.jp', 'T_aro-1@sub-domain.example.com']) {
+    assert.equal(C.checkBooking({ name: '山田', email: good }).value.email, good);
+  }
+});
+
+test('checkBooking: メッセージの改行は \\n にそろえる', () => {
+  assert.equal(C.checkBooking({ name: '山田', memo: '1行目\r\n2行目\r3行目' }).value.memo, '1行目\n2行目\n3行目');
 });
 
 test('checkBooking: 長すぎる入力は受け付けない', () => {

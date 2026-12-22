@@ -17,8 +17,16 @@
     <h2>準備ができました</h2>
     <p>下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。次からは、そのブックマークから開きます。</p>
     <a class="button primary" id="open-admin">管理ページを開く</a>
-    <p class="note">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。ボタンで開けないときは、下のURLをコピーして開いてください。</p>
-    <div class="copyrow"><input id="admin-url" readonly aria-label="管理ページのURL"><button type="button" id="copy-admin">コピー</button></div>
+    <p class="note">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>
+    <details id="first-help">
+      <summary>ボタンで開けないとき</summary>
+      <div class="stack">
+        <p class="note">下のURLをコピーして、ブラウザで開いてください。</p>
+        <div class="copyrow"><input id="admin-url" readonly aria-label="管理ページのURL"><button type="button" id="copy-admin">コピー</button></div>
+        <p class="note">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>
+        <div class="copyrow"><input id="admin-suffix" readonly aria-label="URLのうしろに付ける文字"><button type="button" id="copy-suffix">コピー</button></div>
+      </div>
+    </details>
   </section>
 
   <div class="wrap-in" id="app" hidden>
@@ -47,7 +55,7 @@
       <legend>空いている日時</legend>
       <div id="ranges"></div>
       <button type="button" class="ghost" id="add-range">+ 日時を足す</button>
-      <small>入れた時間帯の中から、相手が30分きざみで開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>
+      <small>入れた時間帯の中から、相手が30分きざみ(所要時間が15分のときは15分きざみ)で開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>
     </fieldset>
     <fieldset class="field">
       <legend>このURLを使う人</legend>
@@ -67,7 +75,7 @@
     <div class="actions"><button type="button" class="primary" id="copy-message">文面をコピー</button></div>
     <label class="field"><span>URLだけ使うとき</span>
       <div class="copyrow"><input id="share-url" readonly><button type="button" id="copy-url">コピー</button></div></label>
-    <p><a id="open-guest" target="_blank" rel="noopener">相手に見える画面を確かめる</a></p>
+    <p><a id="open-guest" target="_blank" rel="noopener">相手に見える画面を確かめる</a> <span class="note">(はじめて送る前に、一度開いてみてください)</span></p>
   </section>
 
   <section class="head">
@@ -81,6 +89,7 @@
     <label class="field"><span>あなたの名前 <i>(会社名を入れてもよい)</i></span>
       <input id="s-name" maxlength="60" placeholder="例: 株式会社サンプル 山田">
       <small>文面の最後と、相手の画面のいちばん上に出ます。</small></label>
+    <div class="stack" id="s-cal">
     <label class="field"><span>予定を入れるカレンダー</span>
       <select id="s-target"></select></label>
     <fieldset class="field">
@@ -88,6 +97,8 @@
       <div id="s-watch"></div>
       <small>チェックを入れたカレンダーに予定がある時間は、相手の候補から外れます。予定を入れるカレンダーは、必ず確認します。</small>
     </fieldset>
+    </div>
+    <p class="note" id="s-cal-off" hidden>カレンダーの一覧を読み込めませんでした。ページを開き直すと、ここでカレンダーを選べます(いまの設定は変わりません)。</p>
     <label class="field"><span>文面のひな形</span>
       <textarea id="s-template" rows="14"></textarea>
       <small class="keys">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>
@@ -115,7 +126,7 @@
   var defaultTemplate = '';
   var polls = [];
   var dayCache = {}; // 日付 → その日の予定の文
-  var calendars = []; // {id, name, owned}
+  var calendars = null; // [{id, name, owned}]。一覧を読めなかったときは null(カレンダーの設定は出さず、送りもしない)
   var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)
   var STATUS = { open: '受付中', booked: '確定', expired: '終了' };
 
@@ -217,7 +228,9 @@
       poll.bookings.forEach(function (b) {
         var who = (b.company ? b.company + ' ' : '') + b.name + ' 様';
         var rest = [who, b.email, b.memo].filter(Boolean).join('\n');
-        card.appendChild(el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]));
+        var box = el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]);
+        if (b.check) box.appendChild(el('p', { class: 'booking-check', text: 'カレンダーに予定が入っているか、念のため確かめてください。' }));
+        card.appendChild(box);
       });
       var del = el('button', { type: 'button', class: 'poll-delete danger', text: '削除' });
       del.addEventListener('click', function () {
@@ -277,6 +290,7 @@
   $('copy-message').addEventListener('click', function () { copyText($('message').value, $('copy-message')); });
   $('copy-url').addEventListener('click', function () { copyText($('share-url').value, $('copy-url')); });
   $('copy-admin').addEventListener('click', function () { copyText($('admin-url').value, $('copy-admin')); });
+  $('copy-suffix').addEventListener('click', function () { copyText($('admin-suffix').value, $('copy-suffix')); });
 
   // ---------- 設定 ----------
   function watchBoxes() { return Array.prototype.slice.call($('s-watch').querySelectorAll('input')); }
@@ -290,13 +304,17 @@
       b.disabled = isTarget;
     });
   }
-  function fillSettings(s) {
+  function fillSettings(s, list) {
+    calendars = list || null;
     $('s-name').value = s.displayName;
     $('s-template').value = s.template || defaultTemplate;
     $('s-base').value = s.baseUrl;
     saved = { target: s.target, watch: s.watch.slice() };
     $('s-target').textContent = '';
     $('s-watch').textContent = '';
+    $('s-cal').hidden = !calendars;
+    $('s-cal-off').hidden = !!calendars;
+    if (!calendars) { $('owner').textContent = ''; return; }
     calendars.forEach(function (c) {
       if (c.owned) {
         var opt = el('option', { value: c.id, text: c.name });
@@ -320,15 +338,17 @@
     $('s-save').disabled = true; $('s-status').textContent = '保存しています…';
     var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value };
     // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)
-    var watchNow = checkedWatch();
-    var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);
-    if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;
-    if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;
+    if (calendars) {
+      var watchNow = checkedWatch();
+      var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);
+      if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;
+      if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;
+    }
     admin('saveSettings', payload)
       .catch(offline).then(function (r) {
         $('s-save').disabled = false;
         if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }
-        fillSettings(r.settings);
+        fillSettings(r.settings, r.calendars);
         checkBase(r.base, r.settings);
         $('s-status').textContent = '保存しました。';
         dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す
@@ -339,9 +359,10 @@
 
   // ---------- はじめに読み込む ----------
   if (BOOT.firstRun) {
-    // 初回は、鍵つきのURLへ移ってもらうだけ(このページのまま使うと、開き直したときに入れなくなるため)
+    // 初回は、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL。このページは、そこを一度開くと出なくなる)
     var adminUrl = BOOT.base + '?admin=' + KEY;
     $('admin-url').value = adminUrl;
+    $('admin-suffix').value = '?admin=' + KEY;
     $('open-admin').setAttribute('href', adminUrl);
     $('first-run').hidden = false;
     return;
@@ -352,8 +373,7 @@
     today = r.today;
     defaultTemplate = r.defaultTemplate;
     polls = r.polls;
-    calendars = r.calendars;
-    fillSettings(r.settings);
+    fillSettings(r.settings, r.calendars);
     checkBase(r.base, r.settings);
     renderPolls();
     addRow();

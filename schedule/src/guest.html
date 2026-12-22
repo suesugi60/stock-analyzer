@@ -45,6 +45,7 @@
     <h2>日程が確定しました</h2>
     <p class="done-when" id="done-when"></p>
     <p id="done-place"></p>
+    <p class="note" id="done-mail" hidden></p>
     <a class="button" id="done-gcal" target="_blank" rel="noopener">自分のGoogleカレンダーに追加する</a>
     <p class="note">このページは閉じて大丈夫です。</p>
   </section>
@@ -64,6 +65,7 @@
     booked: 'この日程調整は、すでに日時が確定しています。',
     expired: 'この日程調整は、受付を終了しました。',
     full: 'ご案内できる日時がなくなりました。お手数ですが、直接ご連絡ください。',
+    error: 'ただいま、ご案内できる日時を確認できません。少し時間をおいて、ページを開き直してください。',
   };
 
   function show(id) {
@@ -139,6 +141,9 @@
           $('done-place').textContent = r.place ? '場所: ' + r.place : '';
           $('done-place').hidden = !r.place;
           $('done-gcal').setAttribute('href', r.gcal);
+          $('done-mail').textContent = r.invited === true ? '入力いただいたメールアドレスに、カレンダーの招待メールをお送りしました。'
+            : r.invited === false ? '招待メールはお送りできませんでした。下のボタンから、ご自身のカレンダーに追加できます。' : '';
+          $('done-mail').hidden = r.invited !== true && r.invited !== false;
           $('g-meta').hidden = true;
           show('done');
           return;

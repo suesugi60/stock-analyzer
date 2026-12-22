@@ -3,7 +3,7 @@
 var CORE_ = (function () {
   var MIN = 60000;
   var JST = 9 * 60 * MIN;
-  var STEP = 30; // 選べる開始時刻のきざみ(分)
+  var STEP = 30; // 選べる開始時刻のきざみ(分)。所要時間がこれより短いときは、所要時間がきざみになる
   var DURATIONS = [15, 30, 45, 60, 90, 120];
   var MAX_RANGES = 30;
   var WEEK = ['日', '月', '火', '水', '木', '金', '土'];
@@ -68,7 +68,6 @@ var CORE_ = (function () {
       var s = toMs(r.d + 'T' + r.f), e = toMs(r.d + 'T' + r.t);
       if (isNaN(s) || isNaN(e)) return { error: '日付か時刻が正しくない行があります。' };
       if (e <= s) return { error: '終わりの時刻は、始まりの時刻より後にしてください。' };
-      if (e - s < duration * MIN) return { error: '所要時間(' + durLabel(duration) + ')より短い時間帯があります。' };
       list.push({ s: s, e: e });
     }
     list.sort(function (a, b) { return a.s - b.s; });
@@ -78,15 +77,21 @@ var CORE_ = (function () {
       if (last && r.s <= last.e) last.e = Math.max(last.e, r.e);
       else merged.push({ s: r.s, e: r.e });
     });
+    // 長さは、つなげたあとで確かめる(10:00〜10:30 と 10:30〜11:00 は、合わせて1時間として使える)
+    if (merged.some(function (r) { return r.e - r.s < duration * MIN; })) {
+      return { error: '所要時間(' + durLabel(duration) + ')より短い時間帯があります。' };
+    }
     return { ranges: merged.map(function (r) { return { s: toLocal(r.s), e: toLocal(r.e) }; }) };
   }
 
+  function stepOf(duration) { return Math.min(STEP, duration) * MIN; }
+
   /** 相手が選べる開始時刻(ミリ秒)の一覧。busy は [{s, e}](ミリ秒)。 */
   function openStarts(ranges, duration, busy, nowMs) {
-    var len = duration * MIN, seen = {}, out = [];
+    var len = duration * MIN, step = stepOf(duration), seen = {}, out = [];
     (ranges || []).forEach(function (r) {
       var s = toMs(r.s), e = toMs(r.e);
-      for (var t = s; t + len <= e; t += STEP * MIN) {
+      for (var t = s; t + len <= e; t += step) {
         if (t <= nowMs || seen[t]) continue;
         var end = t + len;
         var clash = (busy || []).some(function (b) { return b.s < end && b.e > t; });
@@ -96,12 +101,12 @@ var CORE_ = (function () {
     return out.sort(function (a, b) { return a - b; });
   }
 
-  /** 続いている開始時刻を「何時〜何時」の時間帯にまとめる。 */
+  /** 続いている開始時刻を「何時〜何時」の時間帯にまとめる。あいだに選べない時刻があれば、そこで分ける。 */
   function windowsOf(starts, duration) {
-    var len = duration * MIN, out = [];
+    var len = duration * MIN, step = stepOf(duration), out = [];
     starts.forEach(function (t, i) {
       var last = out[out.length - 1];
-      if (last && i > 0 && t - starts[i - 1] <= STEP * MIN) last.e = t + len;
+      if (last && i > 0 && t - starts[i - 1] <= step) last.e = t + len;
       else out.push({ s: t, e: t + len });
     });
     return out;
@@ -127,23 +132,27 @@ var CORE_ = (function () {
     return out;
   }
 
-  /** ひな形の {件名} などを置き換える。中身が空の項目を含む行は、行ごと消す。 */
+  /** ひな形の {件名} などを置き換える。中身が空の項目を含む行は、行ごと消す(ただし {URL} の入った行は必ず残す)。 */
   function buildMessage(template, values) {
     var has = function (k) { return Object.prototype.hasOwnProperty.call(values, k); };
     var re = /\{([^{}\n]+)\}/g;
     var lines = [];
     String(template).split('\n').forEach(function (line) {
-      var drop = false;
+      var drop = false, keep = false;
       var done = line.replace(re, function (all, key) {
         if (!has(key)) return all;
         var v = values[key] == null ? '' : String(values[key]);
         if (v === '') drop = true;
+        else if (key === 'URL') keep = true;
         return v;
       });
-      if (!drop) lines.push(done);
+      if (!drop || keep) lines.push(done);
     });
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\s+$/g, '');
   }
+
+  // メールアドレス: 半角の英数字と一部の記号だけ。点は、先頭・末尾・連続では使えない(カレンダーの招待で失敗しない形に絞る)
+  var EMAIL = /^[A-Za-z0-9_%+-]+(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
   function text(v) { return typeof v === 'string' ? v.trim() : ''; }
   /** 1行で使う項目(名前・件名など): 途中の改行や連続した空白を、空白1つにまとめる。 */
@@ -151,12 +160,12 @@ var CORE_ = (function () {
 
   function checkBooking(input) {
     var v = input || {};
-    var out = { name: line(v.name), company: line(v.company), email: text(v.email), memo: text(v.memo) };
+    var out = { name: line(v.name), company: line(v.company), email: text(v.email), memo: text(v.memo).replace(/\r\n?/g, '\n') };
     if (!out.name) return { error: 'お名前を入れてください。' };
     if (out.name.length > 60) return { error: 'お名前は60文字までにしてください。' };
     if (out.company.length > 80) return { error: '会社名は80文字までにしてください。' };
     if (out.memo.length > 500) return { error: 'メッセージは500文字までにしてください。' };
-    if (out.email && (out.email.length > 120 || !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(out.email))) {
+    if (out.email && (out.email.length > 120 || !EMAIL.test(out.email))) {
       return { error: 'メールアドレスの形が正しくありません。' };
     }
     return { value: out };

@@ -57,7 +57,11 @@ export async function startDevServer(opt = {}) {
   await new Promise((r) => server.listen(opt.port || 0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}/exec`;
   app = loadApp({ now: opt.now ?? Date.now(), url: base });
-  return { url: base, app, setRpcFailure: (v) => { failRpc = v; }, close: () => new Promise((r) => server.close(r)) };
+  return {
+    url: base, app, setRpcFailure: (v) => { failRpc = v; },
+    // 開いたままのページがつないでいる回線が残っていても、待たずに閉じる
+    close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
+  };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

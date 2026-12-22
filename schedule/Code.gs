@@ -10,7 +10,7 @@
 var CORE_ = (function () {
   var MIN = 60000;
   var JST = 9 * 60 * MIN;
-  var STEP = 30; // 選べる開始時刻のきざみ(分)
+  var STEP = 30; // 選べる開始時刻のきざみ(分)。所要時間がこれより短いときは、所要時間がきざみになる
   var DURATIONS = [15, 30, 45, 60, 90, 120];
   var MAX_RANGES = 30;
   var WEEK = ['日', '月', '火', '水', '木', '金', '土'];
@@ -75,7 +75,6 @@ var CORE_ = (function () {
       var s = toMs(r.d + 'T' + r.f), e = toMs(r.d + 'T' + r.t);
       if (isNaN(s) || isNaN(e)) return { error: '日付か時刻が正しくない行があります。' };
       if (e <= s) return { error: '終わりの時刻は、始まりの時刻より後にしてください。' };
-      if (e - s < duration * MIN) return { error: '所要時間(' + durLabel(duration) + ')より短い時間帯があります。' };
       list.push({ s: s, e: e });
     }
     list.sort(function (a, b) { return a.s - b.s; });
@@ -85,15 +84,21 @@ var CORE_ = (function () {
       if (last && r.s <= last.e) last.e = Math.max(last.e, r.e);
       else merged.push({ s: r.s, e: r.e });
     });
+    // 長さは、つなげたあとで確かめる(10:00〜10:30 と 10:30〜11:00 は、合わせて1時間として使える)
+    if (merged.some(function (r) { return r.e - r.s < duration * MIN; })) {
+      return { error: '所要時間(' + durLabel(duration) + ')より短い時間帯があります。' };
+    }
     return { ranges: merged.map(function (r) { return { s: toLocal(r.s), e: toLocal(r.e) }; }) };
   }
 
+  function stepOf(duration) { return Math.min(STEP, duration) * MIN; }
+
   /** 相手が選べる開始時刻(ミリ秒)の一覧。busy は [{s, e}](ミリ秒)。 */
   function openStarts(ranges, duration, busy, nowMs) {
-    var len = duration * MIN, seen = {}, out = [];
+    var len = duration * MIN, step = stepOf(duration), seen = {}, out = [];
     (ranges || []).forEach(function (r) {
       var s = toMs(r.s), e = toMs(r.e);
-      for (var t = s; t + len <= e; t += STEP * MIN) {
+      for (var t = s; t + len <= e; t += step) {
         if (t <= nowMs || seen[t]) continue;
         var end = t + len;
         var clash = (busy || []).some(function (b) { return b.s < end && b.e > t; });
@@ -103,12 +108,12 @@ var CORE_ = (function () {
     return out.sort(function (a, b) { return a - b; });
   }
 
-  /** 続いている開始時刻を「何時〜何時」の時間帯にまとめる。 */
+  /** 続いている開始時刻を「何時〜何時」の時間帯にまとめる。あいだに選べない時刻があれば、そこで分ける。 */
   function windowsOf(starts, duration) {
-    var len = duration * MIN, out = [];
+    var len = duration * MIN, step = stepOf(duration), out = [];
     starts.forEach(function (t, i) {
       var last = out[out.length - 1];
-      if (last && i > 0 && t - starts[i - 1] <= STEP * MIN) last.e = t + len;
+      if (last && i > 0 && t - starts[i - 1] <= step) last.e = t + len;
       else out.push({ s: t, e: t + len });
     });
     return out;
@@ -134,23 +139,27 @@ var CORE_ = (function () {
     return out;
   }
 
-  /** ひな形の {件名} などを置き換える。中身が空の項目を含む行は、行ごと消す。 */
+  /** ひな形の {件名} などを置き換える。中身が空の項目を含む行は、行ごと消す(ただし {URL} の入った行は必ず残す)。 */
   function buildMessage(template, values) {
     var has = function (k) { return Object.prototype.hasOwnProperty.call(values, k); };
     var re = /\{([^{}\n]+)\}/g;
     var lines = [];
     String(template).split('\n').forEach(function (line) {
-      var drop = false;
+      var drop = false, keep = false;
       var done = line.replace(re, function (all, key) {
         if (!has(key)) return all;
         var v = values[key] == null ? '' : String(values[key]);
         if (v === '') drop = true;
+        else if (key === 'URL') keep = true;
         return v;
       });
-      if (!drop) lines.push(done);
+      if (!drop || keep) lines.push(done);
     });
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\s+$/g, '');
   }
+
+  // メールアドレス: 半角の英数字と一部の記号だけ。点は、先頭・末尾・連続では使えない(カレンダーの招待で失敗しない形に絞る)
+  var EMAIL = /^[A-Za-z0-9_%+-]+(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
   function text(v) { return typeof v === 'string' ? v.trim() : ''; }
   /** 1行で使う項目(名前・件名など): 途中の改行や連続した空白を、空白1つにまとめる。 */
@@ -158,12 +167,12 @@ var CORE_ = (function () {
 
   function checkBooking(input) {
     var v = input || {};
-    var out = { name: line(v.name), company: line(v.company), email: text(v.email), memo: text(v.memo) };
+    var out = { name: line(v.name), company: line(v.company), email: text(v.email), memo: text(v.memo).replace(/\r\n?/g, '\n') };
     if (!out.name) return { error: 'お名前を入れてください。' };
     if (out.name.length > 60) return { error: 'お名前は60文字までにしてください。' };
     if (out.company.length > 80) return { error: '会社名は80文字までにしてください。' };
     if (out.memo.length > 500) return { error: 'メッセージは500文字までにしてください。' };
-    if (out.email && (out.email.length > 120 || !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(out.email))) {
+    if (out.email && (out.email.length > 120 || !EMAIL.test(out.email))) {
       return { error: 'メールアドレスの形が正しくありません。' };
     }
     return { value: out };
@@ -326,13 +335,14 @@ var ADMIN_HTML_ = [
   ".poll-lines { margin: 0; padding: 0; list-style: none; font-size: 14px; font-variant-numeric: tabular-nums; }",
   ".booking { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }",
   ".booking strong { display: block; font-variant-numeric: tabular-nums; }",
+  ".booking-check { margin-top: 4px; font-size: 13px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 4px 8px; }",
   ".poll .actions button { min-height: 40px; padding: 6px 12px; font-size: 14px; }",
   "",
   "details > summary { cursor: pointer; font-weight: 700; }",
   "details[open] > summary { margin-bottom: 14px; }",
   ".stack { display: flex; flex-direction: column; gap: 16px; }",
-  "details details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }",
-  "details details[open] > summary { margin-bottom: 8px; }",
+  "details details > summary, .notice details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }",
+  "details details[open] > summary, .notice details[open] > summary { margin-bottom: 8px; }",
   ".keys { font-size: 13px; color: var(--muted); }",
   ".keys code { font-family: inherit; background: var(--bg); border-radius: 4px; padding: 1px 5px; color: var(--ink); white-space: nowrap; }",
   "",
@@ -352,8 +362,16 @@ var ADMIN_HTML_ = [
   "    <h2>準備ができました</h2>",
   "    <p>下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。次からは、そのブックマークから開きます。</p>",
   "    <a class=\"button primary\" id=\"open-admin\">管理ページを開く</a>",
-  "    <p class=\"note\">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。ボタンで開けないときは、下のURLをコピーして開いてください。</p>",
-  "    <div class=\"copyrow\"><input id=\"admin-url\" readonly aria-label=\"管理ページのURL\"><button type=\"button\" id=\"copy-admin\">コピー</button></div>",
+  "    <p class=\"note\">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>",
+  "    <details id=\"first-help\">",
+  "      <summary>ボタンで開けないとき</summary>",
+  "      <div class=\"stack\">",
+  "        <p class=\"note\">下のURLをコピーして、ブラウザで開いてください。</p>",
+  "        <div class=\"copyrow\"><input id=\"admin-url\" readonly aria-label=\"管理ページのURL\"><button type=\"button\" id=\"copy-admin\">コピー</button></div>",
+  "        <p class=\"note\">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>",
+  "        <div class=\"copyrow\"><input id=\"admin-suffix\" readonly aria-label=\"URLのうしろに付ける文字\"><button type=\"button\" id=\"copy-suffix\">コピー</button></div>",
+  "      </div>",
+  "    </details>",
   "  </section>",
   "",
   "  <div class=\"wrap-in\" id=\"app\" hidden>",
@@ -382,7 +400,7 @@ var ADMIN_HTML_ = [
   "      <legend>空いている日時</legend>",
   "      <div id=\"ranges\"></div>",
   "      <button type=\"button\" class=\"ghost\" id=\"add-range\">+ 日時を足す</button>",
-  "      <small>入れた時間帯の中から、相手が30分きざみで開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>",
+  "      <small>入れた時間帯の中から、相手が30分きざみ(所要時間が15分のときは15分きざみ)で開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>",
   "    </fieldset>",
   "    <fieldset class=\"field\">",
   "      <legend>このURLを使う人</legend>",
@@ -402,7 +420,7 @@ var ADMIN_HTML_ = [
   "    <div class=\"actions\"><button type=\"button\" class=\"primary\" id=\"copy-message\">文面をコピー</button></div>",
   "    <label class=\"field\"><span>URLだけ使うとき</span>",
   "      <div class=\"copyrow\"><input id=\"share-url\" readonly><button type=\"button\" id=\"copy-url\">コピー</button></div></label>",
-  "    <p><a id=\"open-guest\" target=\"_blank\" rel=\"noopener\">相手に見える画面を確かめる</a></p>",
+  "    <p><a id=\"open-guest\" target=\"_blank\" rel=\"noopener\">相手に見える画面を確かめる</a> <span class=\"note\">(はじめて送る前に、一度開いてみてください)</span></p>",
   "  </section>",
   "",
   "  <section class=\"head\">",
@@ -416,6 +434,7 @@ var ADMIN_HTML_ = [
   "    <label class=\"field\"><span>あなたの名前 <i>(会社名を入れてもよい)</i></span>",
   "      <input id=\"s-name\" maxlength=\"60\" placeholder=\"例: 株式会社サンプル 山田\">",
   "      <small>文面の最後と、相手の画面のいちばん上に出ます。</small></label>",
+  "    <div class=\"stack\" id=\"s-cal\">",
   "    <label class=\"field\"><span>予定を入れるカレンダー</span>",
   "      <select id=\"s-target\"></select></label>",
   "    <fieldset class=\"field\">",
@@ -423,6 +442,8 @@ var ADMIN_HTML_ = [
   "      <div id=\"s-watch\"></div>",
   "      <small>チェックを入れたカレンダーに予定がある時間は、相手の候補から外れます。予定を入れるカレンダーは、必ず確認します。</small>",
   "    </fieldset>",
+  "    </div>",
+  "    <p class=\"note\" id=\"s-cal-off\" hidden>カレンダーの一覧を読み込めませんでした。ページを開き直すと、ここでカレンダーを選べます(いまの設定は変わりません)。</p>",
   "    <label class=\"field\"><span>文面のひな形</span>",
   "      <textarea id=\"s-template\" rows=\"14\"></textarea>",
   "      <small class=\"keys\">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>",
@@ -499,7 +520,7 @@ var ADMIN_HTML_ = [
   "  var defaultTemplate = '';",
   "  var polls = [];",
   "  var dayCache = {}; // 日付 → その日の予定の文",
-  "  var calendars = []; // {id, name, owned}",
+  "  var calendars = null; // [{id, name, owned}]。一覧を読めなかったときは null(カレンダーの設定は出さず、送りもしない)",
   "  var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)",
   "  var STATUS = { open: '受付中', booked: '確定', expired: '終了' };",
   "",
@@ -601,7 +622,9 @@ var ADMIN_HTML_ = [
   "      poll.bookings.forEach(function (b) {",
   "        var who = (b.company ? b.company + ' ' : '') + b.name + ' 様';",
   "        var rest = [who, b.email, b.memo].filter(Boolean).join('\\n');",
-  "        card.appendChild(el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]));",
+  "        var box = el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]);",
+  "        if (b.check) box.appendChild(el('p', { class: 'booking-check', text: 'カレンダーに予定が入っているか、念のため確かめてください。' }));",
+  "        card.appendChild(box);",
   "      });",
   "      var del = el('button', { type: 'button', class: 'poll-delete danger', text: '削除' });",
   "      del.addEventListener('click', function () {",
@@ -661,6 +684,7 @@ var ADMIN_HTML_ = [
   "  $('copy-message').addEventListener('click', function () { copyText($('message').value, $('copy-message')); });",
   "  $('copy-url').addEventListener('click', function () { copyText($('share-url').value, $('copy-url')); });",
   "  $('copy-admin').addEventListener('click', function () { copyText($('admin-url').value, $('copy-admin')); });",
+  "  $('copy-suffix').addEventListener('click', function () { copyText($('admin-suffix').value, $('copy-suffix')); });",
   "",
   "  // ---------- 設定 ----------",
   "  function watchBoxes() { return Array.prototype.slice.call($('s-watch').querySelectorAll('input')); }",
@@ -674,13 +698,17 @@ var ADMIN_HTML_ = [
   "      b.disabled = isTarget;",
   "    });",
   "  }",
-  "  function fillSettings(s) {",
+  "  function fillSettings(s, list) {",
+  "    calendars = list || null;",
   "    $('s-name').value = s.displayName;",
   "    $('s-template').value = s.template || defaultTemplate;",
   "    $('s-base').value = s.baseUrl;",
   "    saved = { target: s.target, watch: s.watch.slice() };",
   "    $('s-target').textContent = '';",
   "    $('s-watch').textContent = '';",
+  "    $('s-cal').hidden = !calendars;",
+  "    $('s-cal-off').hidden = !!calendars;",
+  "    if (!calendars) { $('owner').textContent = ''; return; }",
   "    calendars.forEach(function (c) {",
   "      if (c.owned) {",
   "        var opt = el('option', { value: c.id, text: c.name });",
@@ -704,15 +732,17 @@ var ADMIN_HTML_ = [
   "    $('s-save').disabled = true; $('s-status').textContent = '保存しています…';",
   "    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value };",
   "    // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)",
-  "    var watchNow = checkedWatch();",
-  "    var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);",
-  "    if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;",
-  "    if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;",
+  "    if (calendars) {",
+  "      var watchNow = checkedWatch();",
+  "      var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);",
+  "      if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;",
+  "      if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;",
+  "    }",
   "    admin('saveSettings', payload)",
   "      .catch(offline).then(function (r) {",
   "        $('s-save').disabled = false;",
   "        if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }",
-  "        fillSettings(r.settings);",
+  "        fillSettings(r.settings, r.calendars);",
   "        checkBase(r.base, r.settings);",
   "        $('s-status').textContent = '保存しました。';",
   "        dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す",
@@ -723,9 +753,10 @@ var ADMIN_HTML_ = [
   "",
   "  // ---------- はじめに読み込む ----------",
   "  if (BOOT.firstRun) {",
-  "    // 初回は、鍵つきのURLへ移ってもらうだけ(このページのまま使うと、開き直したときに入れなくなるため)",
+  "    // 初回は、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL。このページは、そこを一度開くと出なくなる)",
   "    var adminUrl = BOOT.base + '?admin=' + KEY;",
   "    $('admin-url').value = adminUrl;",
+  "    $('admin-suffix').value = '?admin=' + KEY;",
   "    $('open-admin').setAttribute('href', adminUrl);",
   "    $('first-run').hidden = false;",
   "    return;",
@@ -736,8 +767,7 @@ var ADMIN_HTML_ = [
   "    today = r.today;",
   "    defaultTemplate = r.defaultTemplate;",
   "    polls = r.polls;",
-  "    calendars = r.calendars;",
-  "    fillSettings(r.settings);",
+  "    fillSettings(r.settings, r.calendars);",
   "    checkBase(r.base, r.settings);",
   "    renderPolls();",
   "    addRow();",
@@ -860,13 +890,14 @@ var GUEST_HTML_ = [
   ".poll-lines { margin: 0; padding: 0; list-style: none; font-size: 14px; font-variant-numeric: tabular-nums; }",
   ".booking { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }",
   ".booking strong { display: block; font-variant-numeric: tabular-nums; }",
+  ".booking-check { margin-top: 4px; font-size: 13px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 4px 8px; }",
   ".poll .actions button { min-height: 40px; padding: 6px 12px; font-size: 14px; }",
   "",
   "details > summary { cursor: pointer; font-weight: 700; }",
   "details[open] > summary { margin-bottom: 14px; }",
   ".stack { display: flex; flex-direction: column; gap: 16px; }",
-  "details details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }",
-  "details details[open] > summary { margin-bottom: 8px; }",
+  "details details > summary, .notice details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }",
+  "details details[open] > summary, .notice details[open] > summary { margin-bottom: 8px; }",
   ".keys { font-size: 13px; color: var(--muted); }",
   ".keys code { font-family: inherit; background: var(--bg); border-radius: 4px; padding: 1px 5px; color: var(--ink); white-space: nowrap; }",
   "",
@@ -914,6 +945,7 @@ var GUEST_HTML_ = [
   "    <h2>日程が確定しました</h2>",
   "    <p class=\"done-when\" id=\"done-when\"></p>",
   "    <p id=\"done-place\"></p>",
+  "    <p class=\"note\" id=\"done-mail\" hidden></p>",
   "    <a class=\"button\" id=\"done-gcal\" target=\"_blank\" rel=\"noopener\">自分のGoogleカレンダーに追加する</a>",
   "    <p class=\"note\">このページは閉じて大丈夫です。</p>",
   "  </section>",
@@ -982,6 +1014,7 @@ var GUEST_HTML_ = [
   "    booked: 'この日程調整は、すでに日時が確定しています。',",
   "    expired: 'この日程調整は、受付を終了しました。',",
   "    full: 'ご案内できる日時がなくなりました。お手数ですが、直接ご連絡ください。',",
+  "    error: 'ただいま、ご案内できる日時を確認できません。少し時間をおいて、ページを開き直してください。',",
   "  };",
   "",
   "  function show(id) {",
@@ -1057,6 +1090,9 @@ var GUEST_HTML_ = [
   "          $('done-place').textContent = r.place ? '場所: ' + r.place : '';",
   "          $('done-place').hidden = !r.place;",
   "          $('done-gcal').setAttribute('href', r.gcal);",
+  "          $('done-mail').textContent = r.invited === true ? '入力いただいたメールアドレスに、カレンダーの招待メールをお送りしました。'",
+  "            : r.invited === false ? '招待メールはお送りできませんでした。下のボタンから、ご自身のカレンダーに追加できます。' : '';",
+  "          $('done-mail').hidden = r.invited !== true && r.invited !== false;",
   "          $('g-meta').hidden = true;",
   "          show('done');",
   "          return;",
@@ -1094,31 +1130,47 @@ var GUEST_HTML_ = [
 //
 // 保存先(スクリプトのプロパティ):
 //   ADMIN_KEY          管理ページ用の鍵
+//   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
 //   SETTINGS           {displayName, template, baseUrl, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
 //   P_<id>             日程調整 {id, title, duration, place, mode, ranges:[{s,e}], created}
-//   B_<id>_<開始時刻>   予約 {start, name, company, email, memo, at, eventId}
+//   B_<id>_<開始時刻>   予約 {start, end, name, company, email, memo, at, eventId, invited}
 
 var ID_RE_ = /^[0-9a-f]{16}$/;
 var KEEP_DAYS_ = 60; // 終わってからこの日数を過ぎた日程調整は片づける
+var HOLD_MIN_ = 10; // 入ったばかりの予約は、この分数のあいだ、カレンダーに映っていなくても「ふさがっている」と数える
 
 // ---------- ページを出す ----------
 function doGet(e) {
   var p = (e && e.parameter) || {};
   var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('ADMIN_KEY');
-  if (!key) {
-    // 初めて開いた人(=デプロイした本人)を持ち主として、管理用の鍵を作る
-    key = newKey_();
-    props.setProperty('ADMIN_KEY', key);
-    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: true, base: baseUrl_() });
-  }
+  // 初めて開いた人(=デプロイした本人)を持ち主として、管理用の鍵を作る
+  var key = props.getProperty('ADMIN_KEY') || firstKey_();
   if (isAdmin_(p.admin)) {
+    if (!props.getProperty('ADMIN_SEEN')) props.setProperty('ADMIN_SEEN', '1');
     return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: false, base: baseUrl_() });
   }
   if (typeof p.id === 'string' && ID_RE_.test(p.id)) {
     return page_(GUEST_HTML_, '日程調整', { page: 'guest', id: p.id });
   }
+  if (!props.getProperty('ADMIN_SEEN')) {
+    // 鍵つきのURLで管理ページを開くまでは、初回の案内を出し続ける(閉じたり開き直したりしても、入れなくならないように)
+    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: true, base: baseUrl_() });
+  }
   return page_(GUEST_HTML_, '日程調整', { page: 'info' });
+}
+
+/** 管理用の鍵を作る。同時に開かれても1つだけになるよう、順番待ちの中で確かめ直す。 */
+function firstKey_() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var key = props.getProperty('ADMIN_KEY');
+    if (!key) { key = newKey_(); props.setProperty('ADMIN_KEY', key); }
+    return key;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function page_(html, title, boot) {
@@ -1135,6 +1187,7 @@ function showAdminUrl() {
   // この関数は外からも呼べてしまうので、鍵は作らず、何も返さない(ログに出すだけ)
   if (!key) { Logger.log('まだ初回設定が済んでいません。ウェブアプリのURLを開いてください。'); return; }
   Logger.log('管理ページ: ' + baseUrl_() + '?admin=' + key);
+  Logger.log('上のURLで開けないときは、ウェブアプリのURL(最後が /exec のもの)のうしろに、次の文字を付けて開いてください: ?admin=' + key);
 }
 
 // ---------- 相手(日時を選ぶ人)から呼ばれる ----------
@@ -1145,7 +1198,13 @@ function apiGuestLoad(id) {
   var host = settings_().displayName;
   var status = CORE_.pollStatus(poll, bookingsOf_(poll.id).length, now);
   if (status !== 'open') return { ok: false, reason: status, title: poll.title, host: host };
-  var starts = openNow_(poll, now);
+  var starts;
+  try {
+    starts = openNow_(poll, now);
+  } catch (err) {
+    // カレンダーを読めないときは、時刻を出さない(予定が無いものとして出すと、二重に入ってしまう)
+    return { ok: false, reason: 'error', title: poll.title, host: host };
+  }
   if (!starts.length) return { ok: false, reason: 'full', title: poll.title, host: host };
   return { ok: true, title: poll.title, duration: CORE_.durLabel(poll.duration), place: poll.place, host: host, days: CORE_.daysOf(starts) };
 }
@@ -1162,48 +1221,101 @@ function apiGuestBook(req) {
   } catch (err) {
     return { ok: false, reason: 'error', error: 'ただいま混み合っています。少し待ってから、もう一度お試しください。' };
   }
-  var poll, start, end;
+  var poll, start, end, invited;
   try {
     poll = loadPoll_(req.id);
     if (!poll) return { ok: false, reason: 'notfound' };
     var now = Date.now();
+    start = CORE_.toMs(req.start);
+    if (isNaN(start)) return { ok: false, reason: 'taken' };
+    end = start + poll.duration * CORE_.MIN;
+    var bookingKey = 'B_' + poll.id + '_' + CORE_.toLocal(start);
+
+    // 同じ人が同じ日時を送り直してきたとき(返事が届かず押し直した場合など)は、予定を増やさず、確定として返す
+    var before = json_(props.getProperty(bookingKey));
+    if (before && before.name === b.name && before.email === b.email) return booked_(poll, start, end, before.invited);
+
     var status = CORE_.pollStatus(poll, bookingsOf_(poll.id).length, now);
     if (status !== 'open') return { ok: false, reason: status };
-    start = CORE_.toMs(req.start);
-    if (isNaN(start) || openNow_(poll, now).indexOf(start) < 0) return { ok: false, reason: 'taken' };
-    end = start + poll.duration * CORE_.MIN;
+    // 候補にある開始時刻か(範囲・きざみ・過ぎていないか)を確かめ、その時間だけカレンダーを見る
+    if (CORE_.openStarts(poll.ranges, poll.duration, [], now).indexOf(start) < 0) return { ok: false, reason: 'taken' };
+    if (busy_(start, end).some(function (x) { return x.s < end && x.e > start; })) return { ok: false, reason: 'taken' };
 
     // 先に予約の記録を残し、カレンダーに入れられなかったら取り消す(確定したのに受付が続く、を防ぐ)
-    var bookingKey = 'B_' + poll.id + '_' + CORE_.toLocal(start);
-    var record = { start: CORE_.toLocal(start), name: b.name, company: b.company, email: b.email, memo: b.memo, at: now, eventId: '' };
+    var record = {
+      start: CORE_.toLocal(start), end: CORE_.toLocal(end), name: b.name, company: b.company, email: b.email, memo: b.memo,
+      at: now, eventId: '', invited: null,
+    };
     props.setProperty(bookingKey, JSON.stringify(record));
+    var made;
     try {
-      var options = { description: describe_(b) };
-      if (poll.place) options.location = poll.place;
-      if (b.email) { options.guests = b.email; options.sendInvites = true; }
-      var ev = targetCalendar_().createEvent(CORE_.eventTitle(poll.title, b), new Date(start), new Date(end), options);
-      record.eventId = String(ev.getId());
-      props.setProperty(bookingKey, JSON.stringify(record));
+      made = addEvent_(poll, b, start, end);
     } catch (err) {
       props.deleteProperty(bookingKey);
       throw err;
     }
+    // ここから先は、予定がもうカレンダーに入っている。何が起きても「失敗」とは返さない
+    invited = made.invited;
+    try {
+      record.eventId = String(made.event.getId());
+      record.invited = invited;
+      props.setProperty(bookingKey, JSON.stringify(record));
+    } catch (err) { /* 予定の番号を控えられなくても、予約は成立している */ }
   } catch (err) {
     return { ok: false, reason: 'error', error: 'うまく登録できませんでした。少し待ってから、もう一度お試しください。' };
   } finally {
     lock.releaseLock();
   }
-  var when = CORE_.fmtSpan(start, end);
-  notify_(poll, b, when);
-  return { ok: true, title: poll.title, when: when, place: poll.place, gcal: CORE_.gcalLink(poll.title, start, end, poll.place) };
+  notify_(poll, b, CORE_.fmtSpan(start, end));
+  return booked_(poll, start, end, invited);
+}
+
+/** 確定したときに相手へ返す内容。invited: 招待メールを送れたら true / 送れなかったら false / メールアドレスなしなら null */
+function booked_(poll, start, end, invited) {
+  return {
+    ok: true, title: poll.title, when: CORE_.fmtSpan(start, end), place: poll.place,
+    invited: invited === true ? true : invited === false ? false : null,
+    gcal: CORE_.gcalLink(poll.title, start, end, poll.place),
+  };
+}
+
+/** カレンダーに予定を入れる。招待つきで作れなかったら(アドレスが受け付けられない・招待の上限など)、招待なしで入れる。 */
+function addEvent_(poll, b, start, end) {
+  var cal = targetCalendar_();
+  var title = CORE_.eventTitle(poll.title, b);
+  var options = function (withGuest) {
+    var o = { description: describe_(b) };
+    if (poll.place) o.location = poll.place;
+    if (withGuest) { o.guests = b.email; o.sendInvites = true; }
+    return o;
+  };
+  if (b.email) {
+    try {
+      return { event: cal.createEvent(title, new Date(start), new Date(end), options(true)), invited: true };
+    } catch (err) { /* 下で、招待なしで入れ直す */ }
+  }
+  return { event: cal.createEvent(title, new Date(start), new Date(end), options(false)), invited: b.email ? false : null };
+}
+
+/** カレンダーの説明はHTMLの一部が効くので、相手が入れた < > は全角に変える(リンクなどに化けないように)。 */
+function plain_(text) {
+  return String(text).replace(/</g, '＜').replace(/>/g, '＞');
+}
+
+/** 相手が入れた内容。メッセージは1行ずつ字下げする(「メール:」などの行のふりをさせない)。 */
+function guestLines_(b) {
+  var lines = ['お名前: ' + plain_(b.name)];
+  if (b.company) lines.push('会社名: ' + plain_(b.company));
+  if (b.email) lines.push('メール: ' + b.email);
+  if (b.memo) {
+    lines.push('メッセージ:');
+    plain_(b.memo).split('\n').forEach(function (line) { lines.push('　' + line); });
+  }
+  return lines;
 }
 
 function describe_(b) {
-  var lines = ['日程調整システムで確定した予定です。', '', 'お名前: ' + b.name];
-  if (b.company) lines.push('会社名: ' + b.company);
-  if (b.email) lines.push('メール: ' + b.email);
-  if (b.memo) lines.push('メッセージ: ' + b.memo);
-  return lines.join('\n');
+  return ['日程調整システムで確定した予定です。', '以下は、相手の方が入力した内容です。', ''].concat(guestLines_(b)).join('\n');
 }
 
 /** 持ち主にメールで知らせる。送れなくても予約は成立させる。 */
@@ -1218,7 +1330,8 @@ function notify_(poll, b, when) {
       '日時: ' + when,
       poll.place ? '場所: ' + poll.place : '',
       '',
-      describe_(b).split('\n').slice(2).join('\n'),
+      '以下は、相手の方が入力した内容です。',
+      guestLines_(b).join('\n'),
     ].filter(function (line, i, all) { return line !== '' || all[i - 1] !== ''; }).join('\n');
     MailApp.sendEmail(to, '【日程確定】' + poll.title + ' ' + when + '(' + b.name + '様)', body);
   } catch (err) { /* お知らせは失敗してもよい */ }
@@ -1242,8 +1355,9 @@ var ADMIN_ACTIONS_ = {
     prune_();
     var now = Date.now();
     var polls = allPolls_().map(function (poll) { return summary_(poll, now); });
+    var calendars = calendarsOrNull_();
     return {
-      ok: true, polls: polls, settings: shownSettings_(), calendars: calendarList_(), defaultTemplate: CORE_.DEFAULT_TEMPLATE, base: baseUrl_(),
+      ok: true, polls: polls, settings: shownSettings_(calendars), calendars: calendars, defaultTemplate: CORE_.DEFAULT_TEMPLATE, base: baseUrl_(),
       owner: Session.getEffectiveUser().getEmail(),
       today: CORE_.toLocal(now).slice(0, 10), // 画面の「今日」は端末の時計ではなく日本時間で決める
     };
@@ -1256,8 +1370,9 @@ var ADMIN_ACTIONS_ = {
     var poll = checked.value;
     poll.id = newId_();
     poll.created = now;
+    var message = messageFor_(poll, now); // 文面を作れなかったら(カレンダーを読めないなど)保存しない
     PropertiesService.getScriptProperties().setProperty('P_' + poll.id, JSON.stringify(poll));
-    return { ok: true, poll: summary_(poll, now), message: messageFor_(poll, now) };
+    return { ok: true, poll: summary_(poll, now), message: message };
   },
 
   message: function (payload) {
@@ -1302,7 +1417,8 @@ var ADMIN_ACTIONS_ = {
       }
     }
     PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ displayName: name, template: template, baseUrl: baseUrl, target: target, watch: watch }));
-    return { ok: true, settings: shownSettings_(), base: baseUrl_() };
+    var calendars = calendarsOrNull_();
+    return { ok: true, settings: shownSettings_(calendars), calendars: calendars, base: baseUrl_() };
   },
 
   /** 管理ページで日付を選んだとき、その日のカレンダーの予定を見せる(候補を決める参考用)。 */
@@ -1312,11 +1428,13 @@ var ADMIN_ACTIONS_ = {
     var to = from + 24 * 60 * CORE_.MIN;
     var list = [], seen = {};
     watchCalendars_().forEach(function (cal) {
-      eventsOf_(cal, from, to).forEach(function (ev) {
+      cal.getEvents(new Date(from), new Date(to)).forEach(function (ev) {
         if (declined_(ev)) return;
         var allDay = ev.isAllDayEvent();
         var s = ev.getStartTime().getTime(), e = ev.getEndTime().getTime();
-        var item = { order: allDay ? -1 : s, time: allDay ? '終日' : CORE_.fmtTime(Math.max(s, from)) + '〜' + CORE_.fmtTime(e), title: String(ev.getTitle() || '(題名なし)') };
+        // 日をまたぐ予定は、この日の中の時間だけを見せる(終わりが翌日以降なら 24:00)
+        var span = CORE_.fmtTime(Math.max(s, from)) + '〜' + (e >= to ? '24:00' : CORE_.fmtTime(e));
+        var item = { order: allDay ? -1 : Math.max(s, from), time: allDay ? '終日' : span, title: String(ev.getTitle() || '(題名なし)') };
         var key = item.order + '|' + item.time + '|' + item.title; // 同じ予定が2つのカレンダーにあっても1回だけ出す
         if (seen[key]) return;
         seen[key] = true;
@@ -1349,11 +1467,12 @@ function settings_() {
 }
 
 // ---------- カレンダー ----------
+// 空きの確認と予約では、カレンダーを読めなかったら必ず失敗にする(読めないまま「予定なし」として進めると、二重に入る)。
+
 /** 予定を入れるカレンダー。設定したものが無くなっていたら、メインのカレンダー。 */
 function targetCalendar_() {
   var id = settings_().target;
-  var cal = null;
-  if (id) { try { cal = CalendarApp.getCalendarById(id); } catch (err) { cal = null; } }
+  var cal = id ? CalendarApp.getCalendarById(id) : null; // 無くなったカレンダーは null で返ってくる
   return cal && cal.isOwnedByMe() ? cal : CalendarApp.getDefaultCalendar();
 }
 
@@ -1368,43 +1487,40 @@ function watchCalendars_() {
     seen[cal.getId()] = true;
     out.push(cal);
   };
-  if (watch) {
-    watch.forEach(function (id) { try { add(CalendarApp.getCalendarById(id)); } catch (err) { /* 見られなくなったカレンダーは飛ばす */ } });
-  } else {
-    try { CalendarApp.getAllOwnedCalendars().forEach(add); } catch (err) { /* メインだけで続ける */ }
-  }
+  if (watch) watch.forEach(function (id) { add(CalendarApp.getCalendarById(id)); });
+  else CalendarApp.getAllOwnedCalendars().forEach(add);
   return out;
-}
-
-function eventsOf_(cal, from, to) {
-  try { return cal.getEvents(new Date(from), new Date(to)); } catch (err) { return []; }
 }
 
 /** 管理ページに見せるカレンダーの一覧(メインを先頭に)。 */
 function calendarList_() {
   var main = CalendarApp.getDefaultCalendar();
   var list = [{ id: main.getId(), name: String(main.getName()), owned: true }];
-  try {
-    CalendarApp.getAllCalendars().forEach(function (cal) {
-      if (cal.getId() === main.getId()) return;
-      list.push({ id: cal.getId(), name: String(cal.getName()), owned: !!cal.isOwnedByMe() });
-    });
-  } catch (err) { /* メインだけで続ける */ }
+  CalendarApp.getAllCalendars().forEach(function (cal) {
+    if (cal.getId() === main.getId()) return;
+    list.push({ id: cal.getId(), name: String(cal.getName()), owned: !!cal.isOwnedByMe() });
+  });
   return list;
 }
 
-/** 管理ページに見せる設定。カレンダーは、いま実際に使われるもの(無くなったものを除く)を返す。 */
-function shownSettings_() {
+/** 一覧を読めなかったら null(管理ページは開けるようにし、カレンダーの設定だけ出さない。欠けた一覧は渡さない)。 */
+function calendarsOrNull_() {
+  try { return calendarList_(); } catch (err) { return null; }
+}
+
+/** 管理ページに見せる設定。カレンダーは、一覧にあるもの(=いま実際に使われるもの)だけを返す。 */
+function shownSettings_(list) {
   var s = settings_();
-  var target = targetCalendar_().getId();
-  var watch;
+  var out = { displayName: s.displayName, template: s.template, baseUrl: s.baseUrl, target: '', watch: [] };
+  if (!list) return out;
+  var has = function (id, ownedOnly) { return list.some(function (c) { return c.id === id && (!ownedOnly || c.owned); }); };
+  out.target = s.target && has(s.target, true) ? s.target : list[0].id;
   if (s.watch) {
-    var list = calendarList_();
-    watch = s.watch.filter(function (id) { return list.some(function (c) { return c.id === id; }); });
+    out.watch = s.watch.filter(function (id) { return has(id, false); });
   } else {
-    watch = watchCalendars_().map(function (cal) { return cal.getId(); });
+    out.watch = [out.target].concat(list.filter(function (c) { return c.owned && c.id !== out.target; }).map(function (c) { return c.id; }));
   }
-  return { displayName: s.displayName, template: s.template, baseUrl: s.baseUrl, target: target, watch: watch };
+  return out;
 }
 
 /** 共有するURLの土台。設定で上書きしていなければ、このウェブアプリ自身のURL。 */
@@ -1412,11 +1528,15 @@ function baseUrl_() {
   return settings_().baseUrl || ScriptApp.getService().getUrl();
 }
 
-function loadPoll_(id) {
-  if (typeof id !== 'string' || !ID_RE_.test(id)) return null;
-  var raw = PropertiesService.getScriptProperties().getProperty('P_' + id);
+/** 保存してある文字を読み戻す。無い・壊れているときは null。 */
+function json_(raw) {
   if (!raw) return null;
   try { return JSON.parse(raw); } catch (err) { return null; }
+}
+
+function loadPoll_(id) {
+  if (typeof id !== 'string' || !ID_RE_.test(id)) return null;
+  return json_(PropertiesService.getScriptProperties().getProperty('P_' + id));
 }
 
 function allPolls_() {
@@ -1464,14 +1584,32 @@ function markedFree_(ev) {
   try { var tr = ev.getTransparency(); return tr === CalendarApp.EventTransparency.TRANSPARENT || String(tr) === 'TRANSPARENT'; } catch (err) { return false; }
 }
 
-/** 確認に使うカレンダーの「ふさがっている時間」。終日の予定・断った予定・「予定なし」扱いの予定は数えない。 */
+/**
+ * 「ふさがっている時間」。確認に使うカレンダーの予定(終日・断った予定・「予定なし」扱いは数えない)と、
+ * このシステムで入ったばかりの予約(カレンダーの読み出しに映るのが遅れても、二重に入れないため)。
+ */
 function busy_(from, to) {
-  var out = [];
+  var out = recentHolds_();
   watchCalendars_().forEach(function (cal) {
-    eventsOf_(cal, from, to).forEach(function (ev) {
+    cal.getEvents(new Date(from), new Date(to)).forEach(function (ev) {
       if (ev.isAllDayEvent() || declined_(ev) || markedFree_(ev)) return;
       out.push({ s: ev.getStartTime().getTime(), e: ev.getEndTime().getTime() });
     });
+  });
+  return out;
+}
+
+/** 直近 HOLD_MIN_ 分のあいだに入った予約の時間(どの日程調整のものでも)。 */
+function recentHolds_() {
+  var all = PropertiesService.getScriptProperties().getProperties();
+  var since = Date.now() - HOLD_MIN_ * CORE_.MIN;
+  var out = [];
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('B_') !== 0) return;
+    var r = json_(all[k]);
+    if (!r || !(r.at > since)) return;
+    var s = CORE_.toMs(r.start), e = CORE_.toMs(r.end);
+    if (!isNaN(s) && !isNaN(e)) out.push({ s: s, e: e });
   });
   return out;
 }
@@ -1510,7 +1648,8 @@ function summary_(poll, now) {
     lines: CORE_.candidateLines(poll.ranges.map(function (r) { return { s: CORE_.toMs(r.s), e: CORE_.toMs(r.e) }; })),
     bookings: bookings.map(function (b) {
       var s = CORE_.toMs(b.start);
-      return { when: CORE_.fmtSpan(s, s + len), name: b.name, company: b.company, email: b.email, memo: b.memo };
+      // check: 予定の番号を控えられなかった予約(まれ)。管理ページで「カレンダーを確かめてください」と出す
+      return { when: CORE_.fmtSpan(s, s + len), name: b.name, company: b.company, email: b.email, memo: b.memo, check: !b.eventId };
     }),
   };
 }

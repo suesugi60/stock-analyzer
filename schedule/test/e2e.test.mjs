@@ -8,15 +8,21 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
 const NOW = jst(2026, 12, 22, 9);
 const T = 8000;
-let browser, srv, errors;
+let browser, srv, errors, contexts;
 
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
-beforeEach(async () => { srv = await startDevServer({ now: NOW }); errors = []; });
-afterEach(async () => { await srv?.close(); assert.deepEqual(errors, [], 'ページでエラーが出ていないこと'); });
+beforeEach(async () => { srv = await startDevServer({ now: NOW }); errors = []; contexts = []; });
+afterEach(async () => {
+  const seen = errors.slice(); // ページを閉じるときに途中の通信が切れて出るエラーは、数えない
+  await Promise.all(contexts.map((c) => c.close().catch(() => {})));
+  await srv?.close();
+  assert.deepEqual(seen, [], 'ページでエラーが出ていないこと');
+});
 
 async function open(url, viewport = { width: 390, height: 844 }) {
   const context = await browser.newContext({ viewport });
+  contexts.push(context);
   context.setDefaultTimeout(T);
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -55,6 +61,12 @@ test('初回: 管理ページを開くボタンだけが出る。押すと鍵つ
   assert.equal(await first.locator('#create').isVisible(), false); // 鍵つきのURLに移るまでは作らせない(再読み込みで入れなくなるのを防ぐ)
   const adminUrl = await first.locator('#admin-url').inputValue();
   assert.match(adminUrl, /\/exec\?admin=[0-9a-f]{64}$/);
+  await first.reload(); // ボタンを押す前に開き直しても(閉じてしまっても)、同じ案内がもう一度出る
+  await first.locator('#first-run').waitFor({ state: 'visible' });
+  assert.equal(await first.locator('#admin-url').inputValue(), adminUrl);
+  // URLが正しく取れない環境でも入れるように、「URLのうしろに付ける文字」も用意しておく
+  await first.locator('#first-help > summary').click();
+  assert.equal(await first.locator('#admin-suffix').inputValue(), adminUrl.slice(adminUrl.indexOf('?')));
   await first.locator('#open-admin').click();
   await first.waitForURL(adminUrl);
   await first.locator('#create').waitFor({ state: 'visible' });
@@ -86,6 +98,7 @@ test('通し: 作成すると文面とURLが出て、相手が日時を選ぶと
   await guest.locator('#done').waitFor({ state: 'visible' });
   assert.equal(await guest.locator('#done-when').textContent(), '12月24日(木) 11:30〜12:30');
   assert.match(await guest.locator('#done-gcal').getAttribute('href'), /^https:\/\/calendar\.google\.com\/calendar\/render\?/);
+  assert.equal(await guest.locator('#done-mail').isVisible(), false); // メールアドレスを入れていないので、招待の話は出さない
 
   const made = srv.app.created();
   assert.equal(made.length, 1);
@@ -98,6 +111,7 @@ test('通し: 作成すると文面とURLが出て、相手が日時を選ぶと
   assert.equal(await card.locator('.pill').textContent(), '確定');
   assert.ok((await card.textContent()).includes('12月24日(木) 11:30〜12:30'));
   assert.ok((await card.textContent()).includes('山田 太郎'));
+  assert.equal(await card.locator('.booking-check').count(), 0);
 
   const late = await open(shareUrl); // 確定したあとに開いた人
   await late.locator('#closed').waitFor({ state: 'visible' });
@@ -268,4 +282,60 @@ test('管理ページ: 名前だけ保存したときは、カレンダーの設
   const guest = await open(await createPoll(admin)); // 12/24 10:00〜13:00
   await guest.locator('.time').first().waitFor();
   assert.deepEqual(await guest.locator('.time').allTextContents(), ['12:00']);
+});
+
+test('相手の画面: メールアドレスを入れたら、招待メールを送ったかどうかを確定の画面で伝える', async () => {
+  const admin = await openAdmin();
+  const book = async (url, name) => {
+    const guest = await open(url);
+    await guest.locator('.time').first().click();
+    await guest.locator('#g-name').fill(name);
+    await guest.locator('#g-email').fill('taro@example.com');
+    await guest.locator('#g-submit').click();
+    await guest.locator('#done').waitFor({ state: 'visible' });
+    return guest.locator('#done-mail').textContent();
+  };
+  assert.ok((await book(await createPoll(admin, { title: 'A社' }), '山田')).includes('招待メールをお送りしました'));
+  srv.app.state.fail = { guests: true }; // 招待つきでは予定を作れない状態
+  await admin.reload();
+  await admin.locator('.range-row').first().waitFor();
+  assert.ok((await book(await createPoll(admin, { title: 'B社', date: '2026-12-25' }), '佐藤')).includes('お送りできませんでした'));
+  assert.equal(srv.app.created().length, 2);
+});
+
+test('相手の画面: カレンダーを確かめられないときは、時刻を出さずに知らせる', async () => {
+  const admin = await openAdmin();
+  const shareUrl = await createPoll(admin);
+  srv.app.state.fail = { getEvents: true };
+  const guest = await open(shareUrl);
+  await guest.locator('#closed').waitFor({ state: 'visible' });
+  assert.ok((await guest.locator('#closed-text').textContent()).includes('確認できません'));
+  assert.equal(await guest.locator('.time').count(), 0);
+});
+
+test('管理ページ: 予定の番号を控えられなかった予約には、カレンダーを確かめるよう出す', async () => {
+  const admin = await openAdmin();
+  const shareUrl = await createPoll(admin);
+  const id = new URL(shareUrl).searchParams.get('id');
+  assert.equal(srv.app.run('apiGuestBook', { id, start: '2026-12-24T11:00', name: '山田 太郎' }).ok, true);
+  for (const [k, v] of srv.app.state.props) if (k.startsWith('B_')) srv.app.state.props.set(k, JSON.stringify({ ...JSON.parse(v), eventId: '' }));
+  await admin.reload();
+  await admin.locator('.booking-check').waitFor();
+  assert.ok((await admin.locator('.booking-check').textContent()).includes('カレンダー'));
+});
+
+test('管理ページ: カレンダーの一覧を読めなかったときは、カレンダーの設定を出さない(名前などは保存でき、カレンダーの設定は変えない)', async () => {
+  srv.app.addCalendar({ id: 'work@group.calendar.google.com', name: '仕事', owned: true });
+  srv.app.state.fail = { allCalendars: true };
+  const admin = await openAdmin();
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-cal-off').waitFor({ state: 'visible' });
+  assert.equal(await admin.locator('#s-target').isVisible(), false);
+  await admin.locator('#s-name').fill('上杉');
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: '保存しました' }).waitFor();
+  const stored = JSON.parse(srv.app.state.props.get('SETTINGS'));
+  assert.equal(stored.displayName, '上杉');
+  assert.equal(stored.watch, null); // 「自分のカレンダーすべて」のまま
+  assert.equal(stored.target, '');
 });

@@ -105,13 +105,14 @@ a { color: var(--accent); }
 .poll-lines { margin: 0; padding: 0; list-style: none; font-size: 14px; font-variant-numeric: tabular-nums; }
 .booking { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .booking strong { display: block; font-variant-numeric: tabular-nums; }
+.booking-check { margin-top: 4px; font-size: 13px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 4px 8px; }
 .poll .actions button { min-height: 40px; padding: 6px 12px; font-size: 14px; }
 
 details > summary { cursor: pointer; font-weight: 700; }
 details[open] > summary { margin-bottom: 14px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
-details details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }
-details details[open] > summary { margin-bottom: 8px; }
+details details > summary, .notice details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }
+details details[open] > summary, .notice details[open] > summary { margin-bottom: 8px; }
 .keys { font-size: 13px; color: var(--muted); }
 .keys code { font-family: inherit; background: var(--bg); border-radius: 4px; padding: 1px 5px; color: var(--ink); white-space: nowrap; }
 
