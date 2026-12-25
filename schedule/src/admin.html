@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<base target="_top">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<main class="wrap wide">
+  <header class="head">
+    <p class="eyebrow">管理ページ</p>
+    <h1>日程調整</h1>
+    <p class="note" id="owner"></p>
+  </header>
+
+  <section class="notice" id="first-run" hidden>
+    <h2>準備ができました(あと少しです)</h2>
+    <label class="field"><span>1. いまこのページを開いているURLを、下に貼り付けてください</span>
+      <div class="copyrow"><input id="first-url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" aria-describedby="first-url-help"><button type="button" id="first-set">決定</button></div>
+      <small id="first-url-help">ブラウザのいちばん上の欄に出ているURLです(最後が /exec)。デプロイのときに表示された「ウェブアプリのURL」と同じものです。</small></label>
+    <p class="error" id="first-error" role="alert" hidden></p>
+    <div class="stack" id="first-go" hidden>
+      <p><strong>2. 下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。</strong>次からは、そのブックマークから開きます。</p>
+      <a class="button primary" id="open-admin">管理ページを開く</a>
+      <p class="note">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>
+      <details id="first-help">
+        <summary>ボタンで開けないとき</summary>
+        <div class="stack">
+          <p class="note">下のURLをコピーして、ブラウザで開いてください。</p>
+          <div class="copyrow"><input id="admin-url" readonly aria-label="管理ページのURL"><button type="button" id="copy-admin">コピー</button></div>
+          <p class="note">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>
+          <div class="copyrow"><input id="admin-suffix" readonly aria-label="URLのうしろに付ける文字"><button type="button" id="copy-suffix">コピー</button></div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <div class="wrap-in" id="app" hidden>
+  <section class="notice warn" id="base-warn" hidden>
+    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>
+    <p>相手に送るURLを正しく作るために必要です。デプロイのときに表示された「ウェブアプリのURL」(最後が /exec のもの)を貼り付けて「保存」を押してください。保存するまで、新しい日程調整は作れません。</p>
+    <div class="copyrow"><input id="base-url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" aria-label="ウェブアプリのURL"><button type="button" id="base-set">保存</button></div>
+    <p class="error" id="base-error" role="alert" hidden></p>
+  </section>
+
+  <section class="notice warn" id="fatal" hidden><p id="fatal-text"></p></section>
+
+  <section class="card" id="form">
+    <h2>新しく作る</h2>
+    <label class="field"><span>件名</span>
+      <input id="f-title" maxlength="80" value="お打ち合わせ">
+      <small>相手の画面と、カレンダーに入る予定の名前に出ます。</small></label>
+    <div class="two">
+      <label class="field"><span>所要時間</span>
+        <select id="f-duration">
+          <option value="15">15分</option><option value="30">30分</option><option value="45">45分</option>
+          <option value="60" selected>1時間</option><option value="90">1時間30分</option><option value="120">2時間</option>
+        </select></label>
+      <label class="field"><span>場所・方法 <i>(なくてもよい)</i></span>
+        <input id="f-place" maxlength="120" placeholder="例: オンライン(URLは別途お送りします)"></label>
+    </div>
+    <fieldset class="field">
+      <legend>空いている日時</legend>
+      <div id="ranges"></div>
+      <button type="button" class="ghost" id="add-range">+ 日時を足す</button>
+      <small>入れた時間帯の中から、相手が30分きざみ(所要時間が15分のときは15分きざみ)で開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>
+    </fieldset>
+    <fieldset class="field">
+      <legend>このURLを使う人</legend>
+      <label class="radio"><input type="radio" name="mode" value="single" id="mode-single" checked>1人だけ(日時が決まったら締め切る)</label>
+      <label class="radio"><input type="radio" name="mode" value="multi" id="mode-multi">何人でも(1つの時間に1人ずつ予約できる)</label>
+    </fieldset>
+    <p class="error" id="form-error" role="alert" hidden></p>
+    <button type="button" class="primary" id="create">作成して、文面を出す</button>
+  </section>
+
+  <section class="card result" id="result" hidden>
+    <div>
+      <h2>相手に送る文面</h2>
+      <p class="note">コピーして、メールやLINEに貼り付けます。ここで書き直してからコピーしてもかまいません。</p>
+    </div>
+    <textarea id="message" rows="15" aria-label="相手に送る文面"></textarea>
+    <div class="actions"><button type="button" class="primary" id="copy-message">文面をコピー</button></div>
+    <label class="field"><span>URLだけ使うとき</span>
+      <div class="copyrow"><input id="share-url" readonly><button type="button" id="copy-url">コピー</button></div></label>
+    <p><a id="open-guest" target="_blank" rel="noopener">相手に見える画面を確かめる</a> <span class="note">(はじめて送る前に、一度開いてみてください)</span></p>
+  </section>
+
+  <section class="head">
+    <h2>作成済みの日程調整</h2>
+    <div id="polls"><p class="note">読み込んでいます…</p></div>
+  </section>
+
+  <details class="card" id="settings">
+    <summary>設定(名前・カレンダー・文面)</summary>
+    <div class="stack">
+    <label class="field"><span>あなたの名前 <i>(会社名を入れてもよい)</i></span>
+      <input id="s-name" maxlength="60" placeholder="例: 株式会社サンプル 山田">
+      <small>文面の最後と、相手の画面のいちばん上に出ます。</small></label>
+    <div class="stack" id="s-cal">
+    <label class="field"><span>予定を入れるカレンダー</span>
+      <select id="s-target"></select></label>
+    <fieldset class="field">
+      <legend>空き時間の確認に使うカレンダー</legend>
+      <div id="s-watch"></div>
+      <small>チェックを入れたカレンダーに予定がある時間は、相手の候補から外れます。予定を入れるカレンダーは、必ず確認します。</small>
+    </fieldset>
+    </div>
+    <p class="note" id="s-cal-off" hidden>カレンダーの一覧を読み込めませんでした。ページを開き直すと、ここでカレンダーを選べます(いまの設定は変わりません)。</p>
+    <label class="field"><span>文面のひな形</span>
+      <textarea id="s-template" rows="14"></textarea>
+      <small class="keys">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>
+    <details id="s-urls">
+      <summary>URLの設定(ふつうは変えません)</summary>
+      <div class="stack">
+        <label class="field"><span>ウェブアプリのURL</span>
+          <input id="s-base" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec">
+          <small>デプロイのときに表示されたURL(最後が /exec)です。デプロイし直してURLが変わったときに、貼り付け直します。</small></label>
+        <label class="field"><span>相手用ページのURL</span>
+          <input id="s-guest" inputmode="url" placeholder="(空のとき: Google のページを使います)">
+          <small>相手に送るURLの置き場所です。Google の外に置いたページなので、相手が Google に複数ログインしていても開けます。空にすると Google のページを使いますが、相手によっては開けないことがあります。</small></label>
+      </div>
+    </details>
+    <div class="actions">
+      <button type="button" class="primary" id="s-save">設定を保存</button>
+      <button type="button" id="s-reset">文面をはじめの形に戻す</button>
+    </div>
+    <p class="note" id="s-status" role="status"></p>
+    </div>
+  </details>
+  </div>
+</main>
+<script>var BOOT = /*BOOT*/null;</script>
+<script>/*COMMON*/</script>
+<script>
+(function () {
+  var KEY = BOOT.key;
+  var today = '';
+  var defaultTemplate = '';
+  var polls = [];
+  var dayCache = {}; // 日付 → その日の予定の文
+  var calendars = null; // [{id, name, owned}]。一覧を読めなかったときは null(カレンダーの設定は出さず、送りもしない)
+  var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)
+  var STATUS = { open: '受付中', booked: '確定', expired: '終了' };
+
+  function admin(action, payload) {
+    return call('apiAdmin', KEY, action, payload || {}).then(function (r) {
+      if (r && r.reason === 'forbidden') {
+        $('fatal-text').textContent = 'このURLでは管理ページを使えません。控えておいた管理ページのURLで開き直してください。';
+        $('fatal').hidden = false;
+        $('form').hidden = true;
+      }
+      return r || { ok: false, error: 'うまくいきませんでした。' };
+    });
+  }
+  function offline() { return { ok: false, error: '通信に失敗しました。電波のよいところで、もう一度お試しください。' }; }
+  function formError(text) { $('form-error').textContent = text || ''; $('form-error').hidden = !text; }
+
+  // ---------- 空いている日時の行 ----------
+  function pad(n) { return n < 10 ? '0' + n : String(n); }
+  function addDays(date, n) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!m) return today;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + n));
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+  }
+  function timeSelect(cls, value, label) {
+    var select = el('select', { class: cls, 'aria-label': label });
+    for (var h = 6; h <= 23; h++) {
+      ['00', '30'].forEach(function (mi) {
+        var v = pad(h) + ':' + mi;
+        var opt = el('option', { value: v, text: h + ':' + mi });
+        if (v === value) opt.selected = true;
+        select.appendChild(opt);
+      });
+    }
+    return select;
+  }
+  function showDayEvents(row) {
+    var date = row.querySelector('.r-date').value;
+    var box = row.querySelector('.r-events');
+    if (!date) { box.textContent = '日付を選ぶと、その日のカレンダーの予定がここに出ます。'; return; }
+    if (dayCache[date] !== undefined) { box.textContent = dayCache[date]; return; }
+    box.textContent = 'カレンダーを確かめています…';
+    admin('dayEvents', { date: date }).then(function (r) {
+      if (!r.ok) { box.textContent = 'カレンダーの予定を読み込めませんでした。'; return; }
+      dayCache[date] = r.events.length
+        ? 'この日の予定: ' + r.events.map(function (e) { return e.time + ' ' + e.title; }).join(' / ')
+        : 'この日は、カレンダーに予定がありません。';
+      if (row.querySelector('.r-date').value === date) box.textContent = dayCache[date];
+    }, function () { box.textContent = 'カレンダーの予定を読み込めませんでした。'; });
+  }
+  function addRow() {
+    var rows = $('ranges').querySelectorAll('.range-row');
+    var last = rows[rows.length - 1];
+    var date = last ? addDays(last.querySelector('.r-date').value || today, 1) : addDays(today, 1);
+    var from = last ? last.querySelector('.r-from').value : '10:00';
+    var to = last ? last.querySelector('.r-to').value : '18:00';
+    var row = el('div', { class: 'range-row' }, [
+      el('input', { type: 'date', class: 'r-date', value: date, min: today, 'aria-label': '日付' }),
+      timeSelect('r-from', from, '始まりの時刻'),
+      el('span', { class: 'tilde', text: '〜' }),
+      timeSelect('r-to', to, '終わりの時刻'),
+      el('button', { type: 'button', class: 'r-del', 'aria-label': 'この行を消す', text: '×', onclick: function () {
+        if ($('ranges').querySelectorAll('.range-row').length > 1) row.remove();
+      } }),
+      el('p', { class: 'r-events' }),
+    ]);
+    row.querySelector('.r-date').addEventListener('change', function () { showDayEvents(row); });
+    $('ranges').appendChild(row);
+    showDayEvents(row);
+  }
+
+  // ---------- 文面の表示 ----------
+  function showResult(poll, message) {
+    $('message').value = message;
+    $('share-url').value = poll.url;
+    $('open-guest').setAttribute('href', poll.url);
+    $('result').hidden = false;
+    // 文面がすべて見えるように、入力欄の高さを中身に合わせる
+    $('message').style.height = 'auto';
+    $('message').style.height = ($('message').scrollHeight + 4) + 'px';
+    $('result').scrollIntoView({ block: 'start' });
+  }
+
+  // ---------- 作成済みの一覧 ----------
+  function renderPolls() {
+    var box = $('polls');
+    box.textContent = '';
+    if (!polls.length) { box.appendChild(el('p', { class: 'note', text: 'まだありません。上の「新しく作る」から始めます。' })); return; }
+    polls.forEach(function (poll) {
+      var sub = [poll.duration, poll.place, poll.mode === 'multi' ? '何人でも' : '1人だけ'].filter(Boolean).join(' ・ ');
+      var card = el('article', { class: 'card poll' }, [
+        el('div', { class: 'poll-head' }, [
+          el('h3', { class: 'poll-title', text: poll.title }),
+          el('span', { class: 'pill ' + poll.status, text: STATUS[poll.status] || poll.status }),
+        ]),
+        el('p', { class: 'poll-sub', text: sub }),
+        el('ul', { class: 'poll-lines' }, poll.lines.map(function (line) { return el('li', { text: line }); })),
+      ]);
+      poll.bookings.forEach(function (b) {
+        var who = (b.company ? b.company + ' ' : '') + b.name + ' 様';
+        var rest = [who, b.email, b.memo].filter(Boolean).join('\n');
+        var box = el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]);
+        if (b.check) box.appendChild(el('p', { class: 'booking-check', text: 'カレンダーに予定が入っているか、念のため確かめてください。' }));
+        card.appendChild(box);
+      });
+      var del = el('button', { type: 'button', class: 'poll-delete danger', text: '削除' });
+      del.addEventListener('click', function () {
+        if (!del.classList.contains('armed')) {
+          del.classList.add('armed');
+          del.textContent = 'もう一度押すと削除';
+          setTimeout(function () { del.classList.remove('armed'); del.textContent = '削除'; }, 4000);
+          return;
+        }
+        del.disabled = true;
+        admin('delete', { id: poll.id }).catch(offline).then(function (r) {
+          if (!r.ok) { del.disabled = false; del.classList.remove('armed'); del.textContent = '削除できませんでした'; return; }
+          polls = polls.filter(function (p) { return p.id !== poll.id; });
+          renderPolls();
+        });
+      });
+      var msg = el('button', { type: 'button', class: 'poll-message', text: '文面を出す' });
+      msg.addEventListener('click', function () {
+        msg.disabled = true;
+        admin('message', { id: poll.id }).catch(offline).then(function (r) {
+          msg.disabled = false;
+          if (r.ok) showResult(poll, r.message);
+          else msg.textContent = '出せませんでした';
+        });
+      });
+      var copy = el('button', { type: 'button', class: 'poll-copy', text: 'URLをコピー' });
+      copy.addEventListener('click', function () { copyText(poll.url, copy); });
+      card.appendChild(el('div', { class: 'actions' }, [msg, copy, del]));
+      box.appendChild(card);
+    });
+  }
+
+  // ---------- 作成 ----------
+  $('add-range').addEventListener('click', addRow);
+  $('create').addEventListener('click', function () {
+    var ranges = [];
+    var missing = false;
+    Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), function (row) {
+      var d = row.querySelector('.r-date').value;
+      if (!d) missing = true;
+      ranges.push({ d: d, f: row.querySelector('.r-from').value, t: row.querySelector('.r-to').value });
+    });
+    if (missing) { formError('日付が入っていない行があります。日付を選ぶか、その行を消してください。'); return; }
+    var button = $('create');
+    button.disabled = true; button.textContent = '作成しています…'; formError('');
+    admin('create', {
+      title: $('f-title').value, duration: Number($('f-duration').value), place: $('f-place').value,
+      mode: $('mode-multi').checked ? 'multi' : 'single', ranges: ranges,
+    }).catch(offline).then(function (r) {
+      button.disabled = false; button.textContent = '作成して、文面を出す';
+      if (!r.ok) { formError(r.error || 'うまくいきませんでした。'); return; }
+      polls.unshift(r.poll);
+      renderPolls();
+      showResult(r.poll, r.message);
+    });
+  });
+  $('copy-message').addEventListener('click', function () { copyText($('message').value, $('copy-message')); });
+  $('copy-url').addEventListener('click', function () { copyText($('share-url').value, $('copy-url')); });
+  $('copy-admin').addEventListener('click', function () { copyText($('admin-url').value, $('copy-admin')); });
+  $('copy-suffix').addEventListener('click', function () { copyText($('admin-suffix').value, $('copy-suffix')); });
+
+  // ---------- 設定 ----------
+  function watchBoxes() { return Array.prototype.slice.call($('s-watch').querySelectorAll('input')); }
+  function checkedWatch() { return watchBoxes().filter(function (b) { return b.checked; }).map(function (b) { return b.value; }); }
+  /** 予定を入れるカレンダーは、必ず確認の対象にする(チェックを外せないようにする)。 */
+  function lockTarget() {
+    watchBoxes().forEach(function (b) {
+      var isTarget = b.value === $('s-target').value;
+      if (isTarget) b.checked = true;
+      else if (b.disabled) b.checked = saved.watch.indexOf(b.value) >= 0; // 入れる先から外れたら、保存されている状態に戻す
+      b.disabled = isTarget;
+    });
+  }
+  function fillSettings(s, list) {
+    calendars = list || null;
+    $('s-name').value = s.displayName;
+    $('s-template').value = s.template || defaultTemplate;
+    $('s-base').value = s.baseUrl;
+    $('s-guest').value = s.guestPage;
+    saved = { target: s.target, watch: s.watch.slice() };
+    $('s-target').textContent = '';
+    $('s-watch').textContent = '';
+    $('s-cal').hidden = !calendars;
+    $('s-cal-off').hidden = !!calendars;
+    if (!calendars) { $('owner').textContent = ''; return; }
+    calendars.forEach(function (c) {
+      if (c.owned) {
+        var opt = el('option', { value: c.id, text: c.name });
+        if (c.id === s.target) opt.selected = true;
+        $('s-target').appendChild(opt);
+      }
+      var box = el('input', { type: 'checkbox', value: c.id });
+      box.checked = s.watch.indexOf(c.id) >= 0;
+      $('s-watch').appendChild(el('label', { class: 'radio' }, [box, document.createTextNode(c.name)]));
+    });
+    lockTarget();
+    var target = calendars.filter(function (c) { return c.id === s.target; })[0];
+    $('owner').textContent = target ? '予定は「' + target.name + '」のGoogleカレンダーに入ります。' : '';
+  }
+  function sameSet(a, b) { return a.length === b.length && a.every(function (x) { return b.indexOf(x) >= 0; }); }
+  $('s-target').addEventListener('change', lockTarget);
+  /** ウェブアプリのURLをまだ覚えていないあいだは、注意を出し、作成を止める(Google が返すURLは実際と違うことがあるため)。 */
+  function checkBase(s) {
+    $('base-warn').hidden = !!s.baseUrl;
+    $('create').disabled = !s.baseUrl;
+  }
+  /** 貼り付けられたウェブアプリのURLを保存する。うまくいけば、整えたURLを渡して then を呼ぶ。 */
+  function setBase(input, button, errorBox, then) {
+    var label = button.textContent;
+    button.disabled = true; button.textContent = '確かめています…';
+    errorBox.hidden = true;
+    admin('setBase', { url: input.value }).catch(offline).then(function (r) {
+      button.disabled = false; button.textContent = label;
+      if (!r.ok) { errorBox.textContent = r.error || 'うまくいきませんでした。'; errorBox.hidden = false; return; }
+      input.value = r.base;
+      then(r.base);
+    });
+  }
+  $('base-set').addEventListener('click', function () {
+    setBase($('base-url'), $('base-set'), $('base-error'), function (base) {
+      $('s-base').value = base;
+      checkBase({ baseUrl: base });
+      admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {}); // 一覧のURLを出し直す
+    });
+  });
+  $('s-reset').addEventListener('click', function () { $('s-template').value = defaultTemplate; $('s-status').textContent = 'はじめの文面に戻しました。「設定を保存」を押すと反映されます。'; });
+  $('s-save').addEventListener('click', function () {
+    var template = $('s-template').value.replace(/\r\n?/g, '\n').trim();
+    $('s-save').disabled = true; $('s-status').textContent = '保存しています…';
+    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value, guestPage: $('s-guest').value };
+    // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)
+    if (calendars) {
+      var watchNow = checkedWatch();
+      var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);
+      if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;
+      if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;
+    }
+    admin('saveSettings', payload)
+      .catch(offline).then(function (r) {
+        $('s-save').disabled = false;
+        if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }
+        fillSettings(r.settings, r.calendars);
+        checkBase(r.settings);
+        $('s-status').textContent = '保存しました。';
+        dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す
+        Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), showDayEvents);
+        admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {});
+      });
+  });
+
+  // ---------- はじめに読み込む ----------
+  if (BOOT.firstRun) {
+    // 初回は、ウェブアプリのURLを貼り付けてもらい、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL)。
+    // URLを Google に聞かずに貼り付けてもらうのは、Google が返すURLが実際と違うことがあるため。
+    var showGo = function (base) {
+      var adminUrl = base + '?admin=' + KEY;
+      $('admin-url').value = adminUrl;
+      $('admin-suffix').value = '?admin=' + KEY;
+      $('open-admin').setAttribute('href', adminUrl);
+      $('first-go').hidden = false;
+    };
+    $('first-set').addEventListener('click', function () {
+      $('first-go').hidden = true;
+      setBase($('first-url'), $('first-set'), $('first-error'), showGo);
+    });
+    $('first-url').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('first-set').click(); });
+    if (BOOT.baseSet) { $('first-url').value = BOOT.base; showGo(BOOT.base); } // 前に貼り付けたところまで済んでいれば、続きから
+    $('first-run').hidden = false;
+    return;
+  }
+  $('app').hidden = false;
+  admin('init').then(function (r) {
+    if (!r.ok) { if ($('fatal').hidden) $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; return; }
+    today = r.today;
+    defaultTemplate = r.defaultTemplate;
+    polls = r.polls;
+    fillSettings(r.settings, r.calendars);
+    checkBase(r.settings);
+    renderPolls();
+    addRow();
+  }, function () { $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; });
+})();
+</script>
+</body>
+</html>
