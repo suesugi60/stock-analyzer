@@ -1,8 +1,39 @@
 // 2つの画面(管理ページ・相手用ページ)で共通に使う部品。
 var $ = function (id) { return document.getElementById(id); };
 
+/**
+ * Google の外に置いたページから、Google 側を呼ぶ(BOOT.api がウェブアプリのURL)。
+ * ログインの情報(Cookie)は送らない。相手が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。
+ * 送り方は、ブラウザが事前の確認をしない形(GET か、text/plain の POST)にする。Google 側は事前の確認に答えないため。
+ */
+function callHttp(name, arg) {
+  var url = BOOT.api;
+  var opt = { credentials: 'omit', cache: 'no-store', redirect: 'follow' };
+  if (name === 'apiGuestLoad') {
+    url += '?api=load&id=' + encodeURIComponent(arg);
+  } else if (name === 'apiGuestBook') {
+    opt.method = 'POST';
+    opt.headers = { 'Content-Type': 'text/plain;charset=utf-8' };
+    opt.body = JSON.stringify({ api: 'book', req: arg });
+  } else {
+    return Promise.reject(new Error('unknown api: ' + name));
+  }
+  var timer = null;
+  if (typeof AbortController === 'function') { // 返事が来ないまま待ち続けないように
+    var stop = new AbortController();
+    opt.signal = stop.signal;
+    timer = setTimeout(function () { stop.abort(); }, 45000);
+  }
+  var done = function () { clearTimeout(timer); };
+  return fetch(url, opt).then(function (res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }).then(function (v) { done(); return v; }, function (e) { done(); throw e; });
+}
+
 /** Google 側の関数を呼ぶ。結果は Promise で受け取る。 */
 function call(name, a, b, c) {
+  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a);
   var count = arguments.length - 1;
   return new Promise(function (resolve, reject) {
     var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);

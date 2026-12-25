@@ -1,5 +1,7 @@
-// src/ のファイルを、Google Apps Script に貼り付ける1つのファイル(Code.gs)にまとめる。
-//   node schedule/build.mjs        … Code.gs を作り直す
+// src/ のファイルから、次の2つを作る。
+//   Code.gs     … Google Apps Script に貼り付ける1つのファイル
+//   index.html  … 相手用ページ(Google の外に置く。GitHub Pages で公開される)
+//   node schedule/build.mjs        … 両方を作り直す
 // 画面(HTML)は、見た目(style.css)と共通の部品(common.js)を中に入れたうえで、文字列として埋め込む。
 // 貼り付けが1回で済むようにするため。
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -49,9 +51,41 @@ export function buildCode() {
   ].join('\n');
 }
 
+// ---------- 相手用ページ(Google の外に置く1枚のHTML) ----------
+// 相手が Google に複数ログインしていると、Google のページ(…/exec)は開けないことがある。
+// そこで、同じ画面(src/guest.html)を Google の外に置き、Google とは「ログインなしの通信」でやり取りする。
+// URLは …/schedule/?d=<デプロイの番号>&id=<日程調整の番号>。通信の相手は script.google.com のウェブアプリに限る。
+const SITE_HEAD = `<title>日程調整</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">`;
+
+const SITE_BOOT = `(function () {
+  var q = new URLSearchParams(location.search);
+  var d = q.get('d') || '', id = q.get('id') || '';
+  if (!/^[A-Za-z0-9_-]{4,200}$/.test(d) || !/^[0-9a-f]{16}$/.test(id)) return { page: 'info' };
+  return { page: 'guest', id: id, api: 'https://script.google.com/macros/s/' + d + '/exec' };
+})()`;
+
+export function buildSite() {
+  let html = page('guest.html');
+  const swap = (from, to) => {
+    if (!html.includes(from)) throw new Error(`guest.html に ${from} がありません`);
+    html = html.replace(from, () => to);
+  };
+  swap('<!doctype html>', '<!doctype html>\n<!-- このファイルは自動で作られています。直すときは schedule/src/ を直して node schedule/build.mjs を実行します。 -->');
+  swap('<base target="_top">', SITE_HEAD);
+  swap('<script>var BOOT = /*BOOT*/null;</script>', '<script>var BOOT = ' + SITE_BOOT + ';</script>');
+  return html;
+}
+
 export const OUT = join(here, 'Code.gs');
+export const SITE_OUT = join(here, 'index.html');
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   writeFileSync(OUT, buildCode());
   console.log('wrote ' + OUT);
+  writeFileSync(SITE_OUT, buildSite());
+  console.log('wrote ' + SITE_OUT);
 }

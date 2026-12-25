@@ -207,6 +207,16 @@ var CORE_ = (function () {
     return ok ? v : '';
   }
 
+  /**
+   * 相手に送るURL。
+   * 相手用ページ(Google の外に置いたページ)があれば、そこに「デプロイの番号」と「日程調整の番号」を付ける。
+   * 無いとき・ウェブアプリのURLから番号を取り出せないときは、Google のページのURL。
+   */
+  function shareUrl(base, guestPage, id) {
+    var m = /^https:\/\/script\.google\.com\/(?:[A-Za-z0-9.\/-]*\/)?s\/([A-Za-z0-9_-]+)\/exec$/.exec(text(base));
+    return guestPage && m ? guestPage + '?d=' + m[1] + '&id=' + id : base + '?id=' + id;
+  }
+
   function stamp(ms) {
     var d = new Date(ms);
     return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00Z';
@@ -221,7 +231,7 @@ var CORE_ = (function () {
     toMs: toMs, toLocal: toLocal, fmtDay: fmtDay, fmtTime: fmtTime, fmtSpan: fmtSpan, durLabel: durLabel,
     cleanRanges: cleanRanges, openStarts: openStarts, windowsOf: windowsOf, candidateLines: candidateLines, daysOf: daysOf,
     buildMessage: buildMessage, checkBooking: checkBooking, checkPoll: checkPoll, pollStatus: pollStatus,
-    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl,
+    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl, shareUrl: shareUrl,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE_;

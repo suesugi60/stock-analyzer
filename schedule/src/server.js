@@ -1,18 +1,22 @@
 // 日程調整: Google 側の処理(ページを出す・保存する・カレンダーに入れる・お知らせする)。
 //
 // 大事な決まり: 名前が _ で終わらないトップレベルの関数は、ページを開いた人なら誰でも呼べる。
-// 外から呼んでよいのは doGet / apiGuestLoad / apiGuestBook / apiAdmin / showAdminUrl の5つだけ。
+// 外から呼んでよいのは doGet / doPost / apiGuestLoad / apiGuestBook / apiAdmin / showAdminUrl の6つだけ。
 // ほかの関数は必ず名前を _ で終わらせる。
 //
 // 保存先(スクリプトのプロパティ):
 //   ADMIN_KEY          管理ページ用の鍵
 //   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
-//   SETTINGS           {displayName, template, baseUrl, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
+//   SETTINGS           {displayName, template, baseUrl, guestPage, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
+//                      guestPage は、相手用ページの置き場所。無ければ GUEST_PAGE_、'' なら Google のページを使う。
 //                      baseUrl は、持ち主に貼り付けてもらった「ウェブアプリのURL」。
 //                      Google に聞いて取れるURL(ScriptApp.getService().getUrl())は、実際とは違うことがあるので当てにしない。
 //   P_<id>             日程調整 {id, title, duration, place, mode, ranges:[{s,e}], created}
 //   B_<id>_<開始時刻>   予約 {start, end, name, company, email, memo, at, eventId, invited}
 
+// 相手用ページの置き場所(schedule/index.html を GitHub Pages で公開したもの)。設定で変えられる。
+// 相手が Google に複数ログインしていると Google のページ(…/exec)は開けないことがあるので、相手にはこちらのURLを送る。
+var GUEST_PAGE_ = 'https://suesugi60.github.io/stock-analyzer/schedule/';
 var ID_RE_ = /^[0-9a-f]{16}$/;
 var KEEP_DAYS_ = 60; // 終わってからこの日数を過ぎた日程調整は片づける
 var HOLD_MIN_ = 10; // 入ったばかりの予約は、この分数のあいだ、カレンダーに映っていなくても「ふさがっている」と数える
@@ -20,6 +24,7 @@ var HOLD_MIN_ = 10; // 入ったばかりの予約は、この分数のあいだ
 // ---------- ページを出す ----------
 function doGet(e) {
   var p = (e && e.parameter) || {};
+  if (p.api !== undefined) return apiGet_(p); // 相手用ページ(Google の外)からの読み込み。ページは返さない
   var props = PropertiesService.getScriptProperties();
   // 初めて開いた人(=デプロイした本人)を持ち主として、管理用の鍵を作る
   var key = props.getProperty('ADMIN_KEY') || firstKey_();
@@ -35,6 +40,39 @@ function doGet(e) {
     return page_(ADMIN_HTML_, '日程調整(管理ページ)', adminBoot_(key, true));
   }
   return page_(GUEST_HTML_, '日程調整', { page: 'info' });
+}
+
+// ---------- 相手用ページ(Google の外)との通信 ----------
+// 受け付けるのは、相手の画面に必要な2つ(読み込み・予約)だけ。管理の操作は受け付けない。
+// 途中で失敗しても、必ずJSONで返す(エラーのページを返すと、外のページでは中身を読めない)。
+function apiGet_(p) {
+  var out;
+  try {
+    out = p.api === 'load' ? apiGuestLoad(p.id) : { ok: false, reason: 'invalid' };
+  } catch (err) {
+    out = { ok: false, reason: 'error' };
+  }
+  return jsonOut_(out);
+}
+
+function doPost(e) {
+  var out;
+  try {
+    var body = e && e.postData && typeof e.postData.contents === 'string' ? e.postData.contents : '';
+    var msg = body.length <= 8000 ? json_(body) : null;
+    if (msg && msg.api === 'book' && msg.req && typeof msg.req === 'object' && !Array.isArray(msg.req)) {
+      out = apiGuestBook(msg.req);
+    } else {
+      out = { ok: false, reason: 'invalid', error: '送られた内容を読み取れませんでした。ページを開き直して、もう一度お試しください。' };
+    }
+  } catch (err) {
+    out = { ok: false, reason: 'error', error: 'うまく登録できませんでした。少し待ってから、もう一度お試しください。' };
+  }
+  return jsonOut_(out);
+}
+
+function jsonOut_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
 }
 
 /** 管理ページに渡す最初の情報。baseSet: ウェブアプリのURLを、持ち主に貼り付けてもらって覚えたか。 */
@@ -296,6 +334,14 @@ var ADMIN_ACTIONS_ = {
     var template = given('template') ? (typeof payload.template === 'string' ? payload.template.replace(/\r\n?/g, '\n').trim() : '') : now.template;
     var baseUrl = given('baseUrl') ? (typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '') : now.baseUrl;
     baseUrl = CORE_.webAppUrl(baseUrl) || baseUrl; // ウェブアプリのURLなら、うしろの ? 以降などを取り除いて整える
+    var guestPage = now.guestPage;
+    if (given('guestPage')) {
+      guestPage = typeof payload.guestPage === 'string' ? payload.guestPage.trim() : null;
+      if (guestPage === null || guestPage.length > 200 || (guestPage && !/^https:\/\/[^\s?#]+$/.test(guestPage))) {
+        return { ok: false, error: '相手用ページのURLは、https:// で始まるURLにしてください(? や # は付けません)。空にすると、Google のページを使います。' };
+      }
+      if (guestPage === GUEST_PAGE_) guestPage = null; // はじめの置き場所のままなら、覚えない(あとで置き場所が変わったときに付いていけるように)
+    }
     var target = now.target, watch = now.watch;
     if (name.length > 60) return { ok: false, error: '名前は60文字までにしてください。' };
     if (template.length > 3000) return { ok: false, error: '文面のひな形は3000文字までにしてください。' };
@@ -318,7 +364,7 @@ var ADMIN_ACTIONS_ = {
         watch = payload.watch.slice();
       }
     }
-    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ displayName: name, template: template, baseUrl: baseUrl, target: target, watch: watch }));
+    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ displayName: name, template: template, baseUrl: baseUrl, guestPage: guestPage, target: target, watch: watch }));
     var calendars = calendarsOrNull_();
     return { ok: true, settings: shownSettings_(calendars), calendars: calendars, base: baseUrl_() };
   },
@@ -363,6 +409,7 @@ function settings_() {
   try { s = JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}') || {}; } catch (err) { s = {}; }
   return {
     displayName: s.displayName || '', template: s.template || '', baseUrl: s.baseUrl || '',
+    guestPage: typeof s.guestPage === 'string' ? s.guestPage : null, // null は「はじめの置き場所(GUEST_PAGE_)」、'' は「Google のページを使う」
     target: typeof s.target === 'string' ? s.target : '', // '' はメインのカレンダー
     watch: Array.isArray(s.watch) ? s.watch : null, // null は「自分が持ち主のカレンダーすべて」
   };
@@ -413,7 +460,7 @@ function calendarsOrNull_() {
 /** 管理ページに見せる設定。カレンダーは、一覧にあるもの(=いま実際に使われるもの)だけを返す。 */
 function shownSettings_(list) {
   var s = settings_();
-  var out = { displayName: s.displayName, template: s.template, baseUrl: s.baseUrl, target: '', watch: [] };
+  var out = { displayName: s.displayName, template: s.template, baseUrl: s.baseUrl, guestPage: guestPage_(), target: '', watch: [] };
   if (!list) return out;
   var has = function (id, ownedOnly) { return list.some(function (c) { return c.id === id && (!ownedOnly || c.owned); }); };
   out.target = s.target && has(s.target, true) ? s.target : list[0].id;
@@ -431,6 +478,17 @@ function shownSettings_(list) {
  */
 function baseUrl_() {
   return settings_().baseUrl || serviceUrl_();
+}
+
+/** 相手用ページの置き場所。'' なら、Google のページ(…/exec)をそのまま使う。 */
+function guestPage_() {
+  var g = settings_().guestPage;
+  return g === null ? GUEST_PAGE_ : g;
+}
+
+/** 相手に送るURL。 */
+function shareUrl_(id) {
+  return CORE_.shareUrl(baseUrl_(), guestPage_(), id);
 }
 
 function serviceUrl_() {
@@ -538,7 +596,7 @@ function messageFor_(poll, now) {
     所要時間: CORE_.durLabel(poll.duration),
     場所: poll.place,
     候補日時: lines.length ? lines.join('\n') : '(いま選べる日時がありません)',
-    URL: baseUrl_() + '?id=' + poll.id,
+    URL: shareUrl_(poll.id),
     名前: s.displayName,
   });
 }
@@ -553,7 +611,7 @@ function summary_(poll, now) {
     place: poll.place,
     mode: poll.mode,
     status: CORE_.pollStatus(poll, bookings.length, now),
-    url: baseUrl_() + '?id=' + poll.id,
+    url: shareUrl_(poll.id),
     lines: CORE_.candidateLines(poll.ranges.map(function (r) { return { s: CORE_.toMs(r.s), e: CORE_.toMs(r.e) }; })),
     bookings: bookings.map(function (b) {
       var s = CORE_.toMs(b.start);

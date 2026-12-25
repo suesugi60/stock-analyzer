@@ -3,11 +3,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadApp } from './gas-fake.mjs';
-import { buildCode, OUT } from '../build.mjs';
+import { buildCode, buildSite, OUT, SITE_OUT } from '../build.mjs';
 
 const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
 const NOW = jst(2026, 12, 22, 9);
 const BASE = 'https://script.google.com/macros/s/DEPLOY/exec';
+const PAGE = 'https://suesugi60.github.io/stock-analyzer/schedule/'; // 相手用ページ(Google の外に置いたページ)
+/** 相手に送るURL。 */
+const share = (id, deploy = 'DEPLOY') => PAGE + '?d=' + deploy + '&id=' + id;
 const day24 = (h, mi = 0) => jst(2026, 12, 24, h, mi);
 
 /** 初回設定まで済ませた状態を作る(鍵を受け取り、ウェブアプリのURLを貼り付け、鍵つきのURLで管理ページを開いたところ)。 */
@@ -74,8 +77,8 @@ test('ウェブアプリのURL: 初回に貼り付けてもらったURLを覚え
   assert.equal(first.boot.base, REAL);
   app.open({ admin: key });
   const made = admin('create', pollInput());
-  assert.equal(made.poll.url, REAL + '?id=' + made.poll.id);
-  assert.ok(made.message.includes(REAL + '?id=' + made.poll.id));
+  assert.equal(made.poll.url, share(made.poll.id, 'REAL_id-1'));
+  assert.ok(made.message.includes(share(made.poll.id, 'REAL_id-1')));
   assert.equal(admin('init').settings.baseUrl, REAL);
   app.run('showAdminUrl');
   assert.ok(app.state.logs.some((line) => line.includes(REAL + '?admin=' + key)));
@@ -127,9 +130,9 @@ test('id つきのURLなら相手用ページ。URLに仕込まれた文字は�
   assert.ok(!evil.html.includes('<script>alert(1)'));
 });
 
-test('外から呼べる関数は決めた5つだけ(ほかは名前を _ で終わらせて呼べなくする)', () => {
+test('外から呼べる関数は決めた6つだけ(ほかは名前を _ で終わらせて呼べなくする)', () => {
   const { app } = setup();
-  assert.deepEqual(app.publicFunctions(), ['apiAdmin', 'apiGuestBook', 'apiGuestLoad', 'doGet', 'showAdminUrl']);
+  assert.deepEqual(app.publicFunctions(), ['apiAdmin', 'apiGuestBook', 'apiGuestLoad', 'doGet', 'doPost', 'showAdminUrl']);
 });
 
 test('showAdminUrl: 鍵を忘れたとき用。ログに管理ページのURLを出すが、呼び出し元には何も返さない', () => {
@@ -145,6 +148,10 @@ test('showAdminUrl: 初回設定の前に呼ばれても鍵は作らない(誰�
   assert.equal(app.run('showAdminUrl'), undefined);
   assert.equal(app.state.props.size, 0);
   assert.equal(app.open().boot.firstRun, true);
+});
+
+test('相手用ページ(schedule/index.html)は、src から作り直した中身と同じ(直したのに作り直し忘れた、を防ぐ)', () => {
+  assert.equal(readFileSync(SITE_OUT, 'utf8'), buildSite(), 'src を直したら node schedule/build.mjs を実行する');
 });
 
 test('貼り付け用の Code.gs は、src から作り直した中身と同じ(直したのに作り直し忘れた、を防ぐ)', () => {
@@ -169,6 +176,103 @@ test('管理の操作: 知らない操作名は断る', () => {
   for (const action of ['nope', 'constructor', '__proto__', 'toString']) assert.equal(admin(action, {}).ok, false, action);
 });
 
+// ---------- 相手用ページ(Google の外に置いたページ)からの通信 ----------
+// 相手が Google に複数ログインしていると、Google のページは開けないことがある。
+// そこで相手用ページは Google の外に置き、そこから「ログインなしの通信」で読み書きする。
+test('外のページからの読み込み: …/exec?api=load&id=… は、相手の画面に出す中身をJSONで返す(ページは返さない)', () => {
+  const { app, admin } = setup();
+  const id = admin('create', pollInput()).poll.id;
+  const got = app.apiGet({ api: 'load', id });
+  assert.equal(got.mime, 'JSON');
+  assert.deepEqual(got.json, app.run('apiGuestLoad', id));
+  assert.equal(got.json.ok, true);
+  assert.deepEqual(app.apiGet({ api: 'load', id: 'ffffffffffffffff' }).json, { ok: false, reason: 'notfound' });
+  assert.deepEqual(app.apiGet({ api: 'load' }).json, { ok: false, reason: 'notfound' });
+  assert.deepEqual(app.apiGet({ api: 'nope', id }).json, { ok: false, reason: 'invalid' });
+});
+
+test('外のページからの読み込み: 初回設定の前に呼ばれても、管理用の鍵は作らず、鍵も返さない', () => {
+  const app = loadApp({ now: NOW });
+  const got = app.apiGet({ api: 'load', id: '0123456789abcdef' });
+  assert.deepEqual(got.json, { ok: false, reason: 'notfound' });
+  assert.equal(app.state.props.has('ADMIN_KEY'), false);
+});
+
+test('外のページからの予約: POST で送られた中身で、カレンダーに予定が入る(ページからの予約と同じ結果)', () => {
+  const { app, admin } = setup();
+  const id = admin('create', pollInput()).poll.id;
+  const got = app.apiPost(JSON.stringify({ api: 'book', req: { id, start: '2026-12-24T10:00', ...guest() } }));
+  assert.equal(got.mime, 'JSON');
+  assert.equal(got.json.ok, true);
+  assert.equal(got.json.when, '12月24日(木) 10:00〜11:00');
+  assert.equal(app.created().length, 1);
+  // 返事が届かず送り直しても、予定は増えない
+  assert.equal(app.apiPost(JSON.stringify({ api: 'book', req: { id, start: '2026-12-24T10:00', ...guest() } })).json.ok, true);
+  assert.equal(app.created().length, 1);
+});
+
+test('外のページからの予約: 形のおかしい送信(JSONでない・大きすぎる・知らない操作・管理の操作)は断り、何も変えない', () => {
+  const { app, key, admin } = setup();
+  const id = admin('create', pollInput()).poll.id;
+  const before = JSON.stringify([...app.state.props]);
+  for (const body of [
+    'こんにちは', '', '[]', 'null', '5', JSON.stringify({ api: 'nope', req: {} }), JSON.stringify({ req: { id } }),
+    JSON.stringify({ api: 'book' }), JSON.stringify({ api: 'book', req: 'x' }),
+    JSON.stringify({ api: 'admin', key, action: 'delete', payload: { id } }), // 管理の操作は、通信では受け付けない
+    JSON.stringify({ api: 'book', req: { id, start: '2026-12-24T10:00', ...guest({ memo: 'あ'.repeat(30000) }) } }),
+  ]) {
+    const got = app.apiPost(body);
+    assert.equal(got.mime, 'JSON');
+    assert.equal(got.json.ok, false, body.slice(0, 40));
+  }
+  assert.equal(app.apiPost(undefined).json.ok, false);
+  assert.equal(JSON.stringify([...app.state.props]), before);
+  assert.equal(app.created().length, 0);
+});
+
+test('外のページからの予約: 途中で失敗しても、必ずJSONで返す(エラーのページを返すと、相手の画面で理由を出せない)', () => {
+  const { app, admin } = setup();
+  const id = admin('create', pollInput()).poll.id;
+  app.state.failCreateEvent = true;
+  const got = app.apiPost(JSON.stringify({ api: 'book', req: { id, start: '2026-12-24T10:00', ...guest() } }));
+  assert.equal(got.mime, 'JSON');
+  assert.equal(got.json.ok, false);
+  assert.equal(got.json.reason, 'error');
+  assert.equal(app.run('apiGuestLoad', id).ok, true); // 受付中のまま
+  app.state.fail.getEvents = true;
+  assert.deepEqual(app.apiGet({ api: 'load', id }).json, { ok: false, reason: 'error', title: 'お打ち合わせ', host: '' });
+});
+
+// ---------- 相手に送るURL ----------
+test('相手に送るURL: ふつうは、Google の外に置いた相手用ページのURLになる(相手が Google に複数ログインしていても開けるように)', () => {
+  const { admin } = setup();
+  const made = admin('create', pollInput());
+  assert.equal(made.poll.url, PAGE + '?d=DEPLOY&id=' + made.poll.id);
+  assert.ok(made.message.includes(PAGE + '?d=DEPLOY&id=' + made.poll.id));
+  assert.equal(admin('init').settings.guestPage, PAGE);
+});
+
+test('相手に送るURL: 設定で相手用ページを空にすると、Google のページのURLに戻る。別の置き場所に変えることもできる', () => {
+  const { admin } = setup();
+  const made = admin('create', pollInput());
+  const off = admin('saveSettings', { guestPage: '' });
+  assert.equal(off.ok, true);
+  assert.equal(off.settings.guestPage, '');
+  assert.equal(admin('init').polls[0].url, BASE + '?id=' + made.poll.id);
+  assert.equal(admin('saveSettings', { displayName: '上杉' }).settings.guestPage, ''); // ほかの設定を保存しても、空のまま
+  const moved = admin('saveSettings', { guestPage: ' https://example.com/yoyaku/ ' });
+  assert.equal(moved.settings.guestPage, 'https://example.com/yoyaku/');
+  assert.equal(admin('init').polls[0].url, 'https://example.com/yoyaku/?d=DEPLOY&id=' + made.poll.id);
+});
+
+test('相手に送るURL: 相手用ページに、https でないURL・? や # の付いたURL・長すぎるURL は受け付けない', () => {
+  const { admin } = setup();
+  for (const guestPage of ['http://example.com/', 'javascript:alert(1)', 'https://example.com/?a=1', 'https://example.com/#x', 'https://example.com/a b', 'https://example.com/' + 'a'.repeat(300), 5, null]) {
+    assert.equal(admin('saveSettings', { guestPage }).ok, false, String(guestPage));
+  }
+  assert.equal(admin('init').settings.guestPage, PAGE);
+});
+
 // ---------- 日程調整を作る・文面 ----------
 test('作成: 共有用URLと文面が返る。文面の候補は、カレンダーの予定を避けた時間帯になる', () => {
   const { app, admin } = setup();
@@ -176,7 +280,7 @@ test('作成: 共有用URLと文面が返る。文面の候補は、カレンダ
   const made = admin('create', pollInput());
   assert.equal(made.ok, true);
   assert.match(made.poll.id, /^[0-9a-f]{16}$/);
-  assert.equal(made.poll.url, BASE + '?id=' + made.poll.id);
+  assert.equal(made.poll.url, share(made.poll.id));
   assert.equal(made.poll.status, 'open');
   assert.equal(made.message, [
     'お世話になっております。',
@@ -213,7 +317,7 @@ test('設定: 名前・文面のひな形・共有URLを変えると、文面と
   assert.equal(made.message, '株式会社サンプル 上杉より\n・12月24日(木) 10:00〜13:00\nhttps://example.com/cal?id=' + made.poll.id);
   assert.equal(admin('message', { id: made.poll.id }).message, made.message);
   assert.equal(app.run('apiGuestLoad', made.poll.id).host, '株式会社サンプル 上杉');
-  assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal', target: 'owner@example.com', watch: ['owner@example.com'] });
+  assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal', guestPage: PAGE, target: 'owner@example.com', watch: ['owner@example.com'] });
 });
 
 test('設定: 共有URLにウェブアプリのURLを貼ると、整えて覚える。変えていなければ、どんな形でもそのまま通す', () => {
@@ -499,7 +603,7 @@ test('一覧: 新しい順に並び、状態と、確定した相手の情報が
   const init = admin('init');
   assert.deepEqual(init.polls.map((p) => [p.title, p.status]), [['B社', 'open'], ['A社', 'booked']]);
   assert.deepEqual(init.polls[0].lines, ['・12月25日(金) 10:00〜12:00']);
-  assert.equal(init.polls[0].url, BASE + '?id=' + b.id);
+  assert.equal(init.polls[0].url, share(b.id));
   assert.deepEqual(init.polls[1].bookings, [{ when: '12月24日(木) 11:00〜12:00', name: '山田 太郎', company: 'ABC株式会社', email: 'taro@example.com', memo: 'よろしくお願いします', check: false }]);
   assert.equal(init.base, BASE);
   assert.equal(init.owner, 'owner@example.com');

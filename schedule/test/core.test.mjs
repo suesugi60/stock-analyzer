@@ -279,3 +279,20 @@ test('webAppUrl: ウェブアプリのURLでないもの(/dev・編集画面・�
     'abc', '', null, undefined, 5,
   ]) assert.equal(C.webAppUrl(bad), '', String(bad));
 });
+
+// ---------- 相手に送るURL ----------
+test('shareUrl: 相手用ページ(Google の外に置いたページ)があれば、そこに「デプロイの番号」と「日程調整の番号」を付けたURLにする', () => {
+  const page = 'https://example.github.io/schedule/';
+  assert.equal(C.shareUrl('https://script.google.com/macros/s/AKfycbx_abc-123/exec', page, '0123456789abcdef'),
+    'https://example.github.io/schedule/?d=AKfycbx_abc-123&id=0123456789abcdef');
+  // 会社・学校のアカウントの形のURLでも、番号だけを取り出す
+  assert.equal(C.shareUrl('https://script.google.com/a/macros/example.co.jp/s/AKfycbx_abc-123/exec', page, '0123456789abcdef'),
+    'https://example.github.io/schedule/?d=AKfycbx_abc-123&id=0123456789abcdef');
+});
+
+test('shareUrl: 相手用ページが無い・ウェブアプリのURLから番号を取り出せない ときは、Google のページのURLにする', () => {
+  const U = 'https://script.google.com/macros/s/AKfycbx_abc-123/exec';
+  assert.equal(C.shareUrl(U, '', '0123456789abcdef'), U + '?id=0123456789abcdef');
+  assert.equal(C.shareUrl('https://example.com/cal', 'https://example.github.io/schedule/', '0123456789abcdef'), 'https://example.com/cal?id=0123456789abcdef');
+  assert.equal(C.shareUrl('http://127.0.0.1:8787/exec', 'https://example.github.io/schedule/', '0123456789abcdef'), 'http://127.0.0.1:8787/exec?id=0123456789abcdef');
+});

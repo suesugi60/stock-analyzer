@@ -2,17 +2,22 @@
 import { test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { startDevServer } from './dev-server.mjs';
+import { startDevServer, startFakeGoogle, SITE_HOST, GOOGLE_HOSTS } from './dev-server.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
 const NOW = jst(2026, 12, 22, 9);
 const T = 8000;
-let browser, srv, errors, contexts;
+let browser, srv, errors, contexts, google;
 
-before(async () => { browser = await chromium.launch(); });
-after(async () => { await browser?.close(); });
-beforeEach(async () => { srv = await startDevServer({ now: NOW }); errors = []; contexts = []; });
+before(async () => {
+  // 「Google の外に置いた相手用ページ」と「Google」のにせもの。ブラウザには、その名前をにせものに向けさせる
+  google = await startFakeGoogle(() => srv.app);
+  const map = [SITE_HOST, ...GOOGLE_HOSTS].map((h) => `MAP ${h} 127.0.0.1:${google.port}`).join(', ');
+  browser = await chromium.launch({ args: ['--host-resolver-rules=' + map, '--proxy-server=direct://'] });
+});
+after(async () => { await browser?.close(); await google?.close(); });
+beforeEach(async () => { srv = await startDevServer({ now: NOW }); errors = []; contexts = []; google.reset(); });
 afterEach(async () => {
   const seen = errors.slice(); // ページを閉じるときに途中の通信が切れて出るエラーは、数えない
   await Promise.all(contexts.map((c) => c.close().catch(() => {})));
@@ -21,9 +26,11 @@ afterEach(async () => {
 });
 
 async function open(url, viewport = { width: 390, height: 844 }) {
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, ignoreHTTPSErrors: true });
   contexts.push(context);
   context.setDefaultTimeout(T);
+  // Google にログインしている人のつもり(このCookieが Google あての通信に付いていないことを確かめる)
+  await context.addCookies(GOOGLE_HOSTS.map((h) => ({ name: 'SID', value: 'logged-in', url: 'https://' + h + '/', sameSite: 'None', secure: true })));
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -53,7 +60,9 @@ async function createPoll(page, { title = 'お打ち合わせ', date = '2026-12-
   await row.locator('.r-from').selectOption(from);
   await row.locator('.r-to').selectOption(to);
   if (mode) await page.locator(`input[name="mode"][value="${mode}"]`).check();
+  const before = await page.locator('#share-url').inputValue(); // 同じページで2件目を作るときは、前のURLが出たまま
   await page.locator('#create').click();
+  await page.waitForFunction((old) => { const v = document.getElementById('share-url').value; return !!v && v !== old; }, before);
   await page.locator('#result').waitFor({ state: 'visible' });
   return page.locator('#share-url').inputValue();
 }
@@ -377,4 +386,128 @@ test('管理ページ: ウェブアプリのURLをまだ覚えていないとき
   assert.equal(await admin.locator('#create').isDisabled(), false);
   const shareUrl = await createPoll(admin);
   assert.ok(shareUrl.startsWith(srv.url + '?id='), shareUrl);
+});
+
+// ---------- 相手用ページ(Google の外に置いたページ) ----------
+// 相手が Google に複数ログインしていると、Google のページ(…/exec)は開けないことがある。
+// そこで、相手には Google の外に置いたページのURLを送り、そのページから Google へ「ログインなしの通信」をする。
+const DEPLOY = 'AKfycbTESTdeploy_0123456789-abcdefghijklmnop';
+const EXEC = 'https://script.google.com/macros/s/' + DEPLOY + '/exec';
+
+/** 本物と同じ形のウェブアプリのURLを覚えさせて、管理ページを開く(相手に送るURLが、相手用ページのURLになる)。 */
+async function openAdminReal(viewport) {
+  const key = srv.app.open().boot.key;
+  assert.equal(srv.app.run('apiAdmin', key, 'setBase', { url: EXEC }).ok, true);
+  const page = await open(srv.url + '?admin=' + key, viewport);
+  await page.locator('.range-row').first().waitFor();
+  return page;
+}
+/** Google あての通信のうち、相手用ページが出したもの。 */
+const apiCalls = () => google.log.filter((c) => c.path.endsWith('/exec'));
+
+test('相手用ページ(Googleの外): 送られたURLを開くと日時が出て、選ぶとカレンダーに入る。Google へはログインの情報を送らない', async () => {
+  srv.app.addEvent({ title: '既存の予定', s: jst(2026, 12, 24, 10, 30), e: jst(2026, 12, 24, 11) });
+  const admin = await openAdminReal();
+  const shareUrl = await createPoll(admin);
+  assert.match(shareUrl, new RegExp('^' + google.siteUrl.replace(/[.]/g, '\\.') + '\\?d=' + DEPLOY + '&id=[0-9a-f]{16}$'));
+  assert.ok((await admin.locator('#message').inputValue()).includes(shareUrl));
+
+  const guest = await open(shareUrl);
+  await guest.locator('.time').first().waitFor();
+  assert.equal(await guest.title(), '日程調整');
+  assert.equal(await guest.locator('#g-title').textContent(), 'お打ち合わせ');
+  assert.deepEqual(await guest.locator('.time').allTextContents(), ['11:00', '11:30', '12:00']);
+  await guest.locator('.time', { hasText: '11:30' }).click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  await guest.locator('#g-email').fill('taro@example.com');
+  await guest.locator('#g-memo').fill('よろしくお願いします。\n2名で伺います。');
+  await guest.locator('#g-submit').click();
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(await guest.locator('#done-when').textContent(), '12月24日(木) 11:30〜12:30');
+  assert.ok((await guest.locator('#done-mail').textContent()).includes('招待メール'));
+
+  const made = srv.app.created();
+  assert.equal(made.length, 1);
+  assert.equal(made[0].title, 'お打ち合わせ(山田 太郎様)');
+  assert.equal(made[0].s, jst(2026, 12, 24, 11, 30));
+  assert.ok(made[0].options.description.includes('2名で伺います。'));
+
+  // Google あての通信: 読み込み(GET)と予約(POST)が1回ずつ。ログインの情報(Cookie)は付けず、事前の確認(OPTIONS)も起きない形で送る
+  assert.deepEqual(apiCalls().map((c) => c.method), ['GET', 'POST']);
+  assert.deepEqual(google.log.filter((c) => c.cookie).map((c) => c.host + ' ' + c.method), []);
+  assert.match(apiCalls()[1].contentType, /^text\/plain/);
+
+  const late = await open(shareUrl); // 確定したあとに開いた人
+  await late.locator('#closed').waitFor({ state: 'visible' });
+  assert.ok((await late.locator('#closed-text').textContent()).includes('確定'));
+});
+
+test('相手用ページ(Googleの外): URLに番号が無い・形がおかしいときは「見つかりません」と出し、Google へは何も送らない', async () => {
+  for (const query of ['', '?id=0123456789abcdef', '?d=' + DEPLOY, '?d=' + DEPLOY + '&id=zzz', '?d=a/b&id=0123456789abcdef', '?d=' + encodeURIComponent('x/../../y') + '&id=0123456789abcdef']) {
+    const page = await open(google.siteUrl + query);
+    await page.locator('#closed').waitFor({ state: 'visible' });
+    assert.ok((await page.locator('#closed-text').textContent()).includes('見つかりません'), query);
+  }
+  assert.deepEqual(google.log, []);
+  const unknown = await open(google.siteUrl + '?d=' + DEPLOY + '&id=0123456789abcdef'); // 形は正しいが、存在しない番号
+  await unknown.locator('#closed').waitFor({ state: 'visible' });
+  assert.ok((await unknown.locator('#closed-text').textContent()).includes('見つかりません'));
+});
+
+test('相手用ページ(Googleの外): Google と通信できないときは知らせる。予約の途中で切れても、押し直せば1件だけ入る', async () => {
+  const admin = await openAdminReal();
+  const shareUrl = await createPoll(admin);
+  google.setDown(true);
+  const blocked = await open(shareUrl);
+  await blocked.locator('#closed').waitFor({ state: 'visible' });
+  assert.ok((await blocked.locator('#closed-text').textContent()).includes('確認できません'));
+  google.setDown(false);
+
+  const guest = await open(shareUrl);
+  await guest.locator('.time').first().click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  google.setDown(true);
+  await guest.locator('#g-submit').click();
+  await guest.locator('#g-error').waitFor({ state: 'visible' });
+  assert.ok((await guest.locator('#g-error').textContent()).includes('通信に失敗'));
+  google.setDown(false);
+  await guest.locator('#g-submit').click();
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(srv.app.created().length, 1);
+  errors.length = 0; // 通信を止めたぶんのエラーは、ブラウザの記録に出てよい
+});
+
+test('相手用ページ(Googleの外・スマホ幅): 縮んで表示されず、横にはみ出さない', async () => {
+  const admin = await openAdminReal();
+  const shareUrl = await createPoll(admin, { title: 'とても長い件名のお打ち合わせ(第3回・来期の運用方針と体制について)', to: '18:00' });
+  const guest = await open(shareUrl, { width: 360, height: 740 });
+  await guest.locator('.time').first().waitFor();
+  assert.equal(await guest.evaluate(() => window.innerWidth), 360); // 画面の幅に合わせる指定(viewport)が効いている
+  assert.equal(await guest.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  const box = await guest.locator('.time').first().boundingBox();
+  assert.ok(box.height >= 44, `高さ ${box.height}`);
+});
+
+test('管理ページ: 設定に相手用ページのURLが出る。空にして保存すると、相手に送るURLが Google のページのURLに戻る', async () => {
+  const admin = await openAdminReal();
+  const first = await createPoll(admin);
+  assert.ok(first.startsWith(google.siteUrl + '?d='), first);
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-urls > summary').click();
+  assert.equal(await admin.locator('#s-guest').inputValue(), google.siteUrl);
+  await admin.locator('#s-guest').fill('http://example.com/'); // https でないURLは受け付けない
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: 'https://' }).waitFor();
+  await admin.locator('#s-guest').fill('');
+  await admin.locator('#s-save').click();
+  await admin.locator('#s-status', { hasText: '保存しました' }).waitFor();
+  // 一覧に出ているURLも、その場で新しいものに変わる
+  await admin.locator('.poll').first().waitFor();
+  const second = await createPoll(admin, { title: '2件目' });
+  assert.match(second, new RegExp('^' + EXEC.replace(/[.]/g, '\\.') + '\\?id=[0-9a-f]{16}$'));
+  await admin.reload();
+  await admin.locator('.range-row').first().waitFor();
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-urls > summary').click();
+  assert.equal(await admin.locator('#s-guest').inputValue(), '');
 });

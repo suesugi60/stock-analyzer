@@ -2,8 +2,14 @@
 //   node schedule/test/dev-server.mjs   … http://127.0.0.1:8787/exec を開く(カレンダーには見本の予定が入っている)
 // 画面からの呼び出し(google.script.run)は、このサーバーへの通信に置き換える。本物のGoogleカレンダーには一切触らない。
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadApp } from './gas-fake.mjs';
+import { buildSite } from '../build.mjs';
 
 const SHIM = `<script>
 window.google = { script: { run: (function () {
@@ -60,6 +66,82 @@ export async function startDevServer(opt = {}) {
   return {
     url: base, app, setRpcFailure: (v) => { failRpc = v; },
     // 開いたままのページがつないでいる回線が残っていても、待たずに閉じる
+    close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
+  };
+}
+
+export const SITE_HOST = 'suesugi60.github.io';
+export const SITE_PATH = '/stock-analyzer/schedule/';
+export const GOOGLE_HOSTS = ['script.google.com', 'script.googleusercontent.com'];
+
+/**
+ * 「Google の外に置いた相手用ページ」と「Google のウェブアプリ」を、https の1つのポートで演じるにせもの。
+ * ブラウザ側で、上の3つの名前をこのサーバーに向けて使う(e2e.test.mjs)。別々の場所どうしの通信になるので、
+ * ブラウザの決まり(別の場所への通信の制限)が本物と同じようにかかる。
+ * 相手用ページが頼っている Google のふるまいを、次のようにまねる:
+ *   - …/exec への GET / POST には、結果そのものではなく「結果の置き場所(script.googleusercontent.com)」への転送を返す
+ *   - どちらの返事にも「どこからでも読んでよい」の印(Access-Control-Allow-Origin: *)が付く
+ *   - 事前の確認(OPTIONS)には答えない
+ * @param {() => ReturnType<typeof loadApp>} getApp いま使っているアプリ(テストごとに入れ替わる)
+ */
+export async function startFakeGoogle(getApp) {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-google-'));
+  let key, cert;
+  try {
+    // その場かぎりの証明書(ブラウザ側は、証明書の確かめを切って使う)
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=fake-google',
+      '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')], { stdio: 'ignore' });
+    key = readFileSync(join(dir, 'key.pem'));
+    cert = readFileSync(join(dir, 'cert.pem'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const log = []; // Google あての通信の記録 {host, method, path, cookie, contentType}
+  const results = new Map(); // 結果の置き場所
+  let down = false;
+  let count = 0;
+  const ANY = { 'access-control-allow-origin': '*' };
+  const server = createHttpsServer({ key, cert }, async (req, res) => {
+    const host = String(req.headers.host || '').split(':')[0];
+    const url = new URL(req.url, 'https://' + host);
+    try {
+      if (host === SITE_HOST) {
+        if (req.method === 'GET' && url.pathname === SITE_PATH) {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(buildSite());
+        } else { res.writeHead(404); res.end('not found'); }
+        return;
+      }
+      if (!GOOGLE_HOSTS.includes(host)) { res.writeHead(404); res.end('not found'); return; }
+      log.push({ host, method: req.method, path: url.pathname, cookie: req.headers.cookie || '', contentType: req.headers['content-type'] || '' });
+      if (down) { res.writeHead(500); res.end('down'); return; } // 「どこからでも読んでよい」の印も無い(本物のエラーのページと同じ)
+      if (host === 'script.googleusercontent.com') {
+        const text = results.get(url.searchParams.get('user_content_key'));
+        if (req.method !== 'GET' || text === undefined) { res.writeHead(404); res.end('not found'); return; }
+        res.writeHead(200, { ...ANY, 'content-type': 'application/json; charset=utf-8' });
+        res.end(text);
+        return;
+      }
+      if (!/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.pathname)) { res.writeHead(404); res.end('not found'); return; }
+      if (req.method !== 'GET' && req.method !== 'POST') { res.writeHead(405); res.end('method not allowed'); return; }
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const app = getApp();
+      const out = req.method === 'POST' ? app.apiPost(body) : app.apiGet(Object.fromEntries(url.searchParams));
+      const id = 'k' + (++count);
+      results.set(id, out.text);
+      res.writeHead(302, { ...ANY, location: 'https://script.googleusercontent.com/macros/echo?user_content_key=' + id });
+      res.end();
+    } catch (err) {
+      res.writeHead(500); res.end(String(err && err.stack));
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    port: server.address().port, log,
+    siteUrl: 'https://' + SITE_HOST + SITE_PATH,
+    setDown: (v) => { down = v; },
+    reset: () => { log.length = 0; results.clear(); down = false; },
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   };
 }

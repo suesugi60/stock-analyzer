@@ -112,6 +112,14 @@ export function loadApp(opt) {
         return out;
       },
     },
+    // 通信(HTTP)で返す文字。本物と同じく、種類は列挙値で指定する
+    ContentService: {
+      MimeType: enumOf('JSON', 'TEXT'),
+      createTextOutput(text) {
+        const out = { text: String(text), mime: 'TEXT', getContent: () => out.text, setMimeType(m) { out.mime = String(m); return out; } };
+        return out;
+      },
+    },
     ScriptApp: { getService: () => ({ getUrl: () => state.url }) },
     Logger: { log: (m) => { state.logs.push(String(m)); } },
     __clock: () => state.now,
@@ -131,6 +139,16 @@ export function loadApp(opt) {
       const out = ctx.doGet({ parameter });
       const m = /var BOOT = (.*?);<\/script>/.exec(out.html);
       return { title: out.title, html: out.html, meta: out.meta, boot: m ? JSON.parse(m[1]) : undefined };
+    },
+    /** 外のページからの読み込み(GET …/exec?api=…)。返ってきた文字と、その種類を返す。 */
+    apiGet(parameter = {}) {
+      const out = ctx.doGet({ parameter });
+      return { mime: out.mime, text: out.text, json: out.text === undefined ? undefined : JSON.parse(out.text) };
+    },
+    /** 外のページからの送信(POST …/exec)。body は送られてきた文字そのまま。 */
+    apiPost(body) {
+      const out = ctx.doPost({ parameter: {}, postData: { contents: body, type: 'text/plain' } });
+      return { mime: out.mime, text: out.text, json: JSON.parse(out.text) };
     },
     /** カレンダーにもとからある予定を足す。cal を省くとメインのカレンダー。 */
     addEvent(raw) { state.events.push({ id: 'pre' + (state.events.length + 1), cal: state.calendars[0].id, ...raw }); },

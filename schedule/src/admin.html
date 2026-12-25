@@ -110,11 +110,16 @@
     <label class="field"><span>文面のひな形</span>
       <textarea id="s-template" rows="14"></textarea>
       <small class="keys">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>
-    <details>
-      <summary>ウェブアプリのURL(デプロイし直してURLが変わったとき)</summary>
-      <label class="field"><span>ウェブアプリのURL</span>
-        <input id="s-base" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec">
-        <small>デプロイのときに表示されたURL(最後が /exec)です。相手に送るURLの土台になります。ふつうは変えません。</small></label>
+    <details id="s-urls">
+      <summary>URLの設定(ふつうは変えません)</summary>
+      <div class="stack">
+        <label class="field"><span>ウェブアプリのURL</span>
+          <input id="s-base" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec">
+          <small>デプロイのときに表示されたURL(最後が /exec)です。デプロイし直してURLが変わったときに、貼り付け直します。</small></label>
+        <label class="field"><span>相手用ページのURL</span>
+          <input id="s-guest" inputmode="url" placeholder="(空のとき: Google のページを使います)">
+          <small>相手に送るURLの置き場所です。Google の外に置いたページなので、相手が Google に複数ログインしていても開けます。空にすると Google のページを使いますが、相手によっては開けないことがあります。</small></label>
+      </div>
     </details>
     <div class="actions">
       <button type="button" class="primary" id="s-save">設定を保存</button>
@@ -317,6 +322,7 @@
     $('s-name').value = s.displayName;
     $('s-template').value = s.template || defaultTemplate;
     $('s-base').value = s.baseUrl;
+    $('s-guest').value = s.guestPage;
     saved = { target: s.target, watch: s.watch.slice() };
     $('s-target').textContent = '';
     $('s-watch').textContent = '';
@@ -367,7 +373,7 @@
   $('s-save').addEventListener('click', function () {
     var template = $('s-template').value.replace(/\r\n?/g, '\n').trim();
     $('s-save').disabled = true; $('s-status').textContent = '保存しています…';
-    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value };
+    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value, guestPage: $('s-guest').value };
     // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)
     if (calendars) {
       var watchNow = checkedWatch();
