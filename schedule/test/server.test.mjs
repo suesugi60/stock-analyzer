@@ -10,12 +10,13 @@ const NOW = jst(2026, 12, 22, 9);
 const BASE = 'https://script.google.com/macros/s/DEPLOY/exec';
 const day24 = (h, mi = 0) => jst(2026, 12, 24, h, mi);
 
-/** 初回設定まで済ませた状態を作る(鍵を受け取り、鍵つきのURLで管理ページを開いたところ)。 */
+/** 初回設定まで済ませた状態を作る(鍵を受け取り、ウェブアプリのURLを貼り付け、鍵つきのURLで管理ページを開いたところ)。 */
 function setup(opt = {}) {
   const app = loadApp({ now: NOW, ...opt });
   const key = app.open().boot.key;
-  app.open({ admin: key });
   const admin = (action, payload) => app.run('apiAdmin', key, action, payload);
+  assert.equal(admin('setBase', { url: BASE }).ok, true);
+  app.open({ admin: key });
   return { app, key, admin };
 }
 const pollInput = (over = {}) => ({
@@ -53,6 +54,52 @@ test('初回: 鍵は順番待ち(ロック)の中で作る(同時に開かれて
   app.open();
   assert.deepEqual(app.state.writes.filter((w) => w.k === 'ADMIN_KEY'), [{ k: 'ADMIN_KEY', lockHeld: true }]);
   assert.equal(app.state.lockHeld, false);
+});
+
+// ---------- ウェブアプリのURL(Googleが返すURLには頼らず、持ち主に貼り付けてもらう) ----------
+const REAL = 'https://script.google.com/macros/s/REAL_id-1/exec';
+/** Googleが、実際とは違うURLを返してくる状態(本物のGoogleで起きた)。 */
+function wrongUrlApp() {
+  const app = loadApp({ now: NOW, url: 'https://script.google.com/macros/s/WRONG/exec' });
+  const key = app.open().boot.key;
+  return { app, key, admin: (action, payload) => app.run('apiAdmin', key, action, payload) };
+}
+
+test('ウェブアプリのURL: 初回に貼り付けてもらったURLを覚え、管理ページのURLと相手に送るURLに使う', () => {
+  const { app, key, admin } = wrongUrlApp();
+  assert.equal(app.open().boot.baseSet, false);
+  assert.deepEqual(admin('setBase', { url: 'https://script.google.com/macros/u/1/s/REAL_id-1/exec?x=1' }), { ok: true, base: REAL });
+  const first = app.open(); // 初回の案内を開き直しても、覚えたURLが出る
+  assert.equal(first.boot.baseSet, true);
+  assert.equal(first.boot.base, REAL);
+  app.open({ admin: key });
+  const made = admin('create', pollInput());
+  assert.equal(made.poll.url, REAL + '?id=' + made.poll.id);
+  assert.ok(made.message.includes(REAL + '?id=' + made.poll.id));
+  assert.equal(admin('init').settings.baseUrl, REAL);
+  app.run('showAdminUrl');
+  assert.ok(app.state.logs.some((line) => line.includes(REAL + '?admin=' + key)));
+});
+
+test('ウェブアプリのURL: 形の違うもの(/dev・ほかのサイトなど)は覚えず、理由を返す', () => {
+  const { app, admin } = wrongUrlApp();
+  for (const url of ['https://script.google.com/macros/s/REAL_id-1/dev', 'https://example.com/exec', 'abc', '', null, undefined, 5]) {
+    const r = admin('setBase', { url });
+    assert.equal(r.ok, false, String(url));
+    assert.equal(typeof r.error, 'string');
+  }
+  assert.equal(app.open().boot.baseSet, false);
+});
+
+test('作成: ウェブアプリのURLが決まっていないうちは作らせない(Googleが返すURLを当てにして、開けないURLを相手に送るのを防ぐ)', () => {
+  const { app, key, admin } = wrongUrlApp();
+  app.open({ admin: key });
+  const r = admin('create', pollInput());
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes('URL'), r.error);
+  assert.ok(![...app.state.props.keys()].some((k) => k.startsWith('P_')));
+  assert.equal(admin('setBase', { url: REAL }).ok, true);
+  assert.equal(admin('create', pollInput()).ok, true);
 });
 
 test('2回目以降: 鍵なしで開いても管理ページは出ず、鍵もページに含まれない', () => {
@@ -167,6 +214,17 @@ test('設定: 名前・文面のひな形・共有URLを変えると、文面と
   assert.equal(admin('message', { id: made.poll.id }).message, made.message);
   assert.equal(app.run('apiGuestLoad', made.poll.id).host, '株式会社サンプル 上杉');
   assert.deepEqual(admin('init').settings, { displayName: '株式会社サンプル 上杉', template: '{名前}より\n{候補日時}\n{URL}', baseUrl: 'https://example.com/cal', target: 'owner@example.com', watch: ['owner@example.com'] });
+});
+
+test('設定: 共有URLにウェブアプリのURLを貼ると、整えて覚える。変えていなければ、どんな形でもそのまま通す', () => {
+  const { admin } = setup();
+  const r = admin('saveSettings', { baseUrl: 'https://script.google.com/macros/u/2/s/NEW_id/exec?admin=abc' });
+  assert.equal(r.settings.baseUrl, 'https://script.google.com/macros/s/NEW_id/exec');
+  // Google が返すURLと同じものを貼って覚えた場合(テスト用の環境など)は、あとで設定を保存しても弾かれない
+  const local = loadApp({ now: NOW, url: 'http://127.0.0.1:1/exec' });
+  const key = local.open().boot.key;
+  assert.deepEqual(local.run('apiAdmin', key, 'setBase', { url: 'http://127.0.0.1:1/exec?x=1' }), { ok: true, base: 'http://127.0.0.1:1/exec' });
+  assert.equal(local.run('apiAdmin', key, 'saveSettings', { displayName: '上杉', baseUrl: 'http://127.0.0.1:1/exec' }).ok, true);
 });
 
 test('設定: URLの入っていないひな形・https でない共有URL・長すぎる名前 は受け付けない', () => {

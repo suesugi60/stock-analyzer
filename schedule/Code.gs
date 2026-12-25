@@ -203,6 +203,17 @@ var CORE_ = (function () {
     return title + '(' + (booking.company ? booking.company + ' ' : '') + booking.name + '様)';
   }
 
+  /**
+   * 持ち主が貼り付けた「ウェブアプリのURL」を整える。使えない形なら ''。
+   * うしろの ? 以降と、アカウントの番号(/u/1 など)は取り除く。URLではなくデプロイIDだけを貼られた場合も受け付ける。
+   */
+  function webAppUrl(input) {
+    var v = text(input).split(/[?#]/)[0].replace(/\/u\/\d+(?=\/)/, '');
+    if (/^AKfycb[A-Za-z0-9_-]{20,}$/.test(v)) return 'https://script.google.com/macros/s/' + v + '/exec';
+    var ok = /^https:\/\/script\.google\.com\/(macros\/|a\/macros\/[A-Za-z0-9.-]+\/|a\/[A-Za-z0-9.-]+\/macros\/)s\/[A-Za-z0-9_-]+\/exec$/.test(v);
+    return ok ? v : '';
+  }
+
   function stamp(ms) {
     var d = new Date(ms);
     return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00Z';
@@ -217,7 +228,7 @@ var CORE_ = (function () {
     toMs: toMs, toLocal: toLocal, fmtDay: fmtDay, fmtTime: fmtTime, fmtSpan: fmtSpan, durLabel: durLabel,
     cleanRanges: cleanRanges, openStarts: openStarts, windowsOf: windowsOf, candidateLines: candidateLines, daysOf: daysOf,
     buildMessage: buildMessage, checkBooking: checkBooking, checkPoll: checkPoll, pollStatus: pollStatus,
-    eventTitle: eventTitle, gcalLink: gcalLink,
+    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE_;
@@ -359,25 +370,33 @@ var ADMIN_HTML_ = [
   "  </header>",
   "",
   "  <section class=\"notice\" id=\"first-run\" hidden>",
-  "    <h2>準備ができました</h2>",
-  "    <p>下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。次からは、そのブックマークから開きます。</p>",
-  "    <a class=\"button primary\" id=\"open-admin\">管理ページを開く</a>",
-  "    <p class=\"note\">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>",
-  "    <details id=\"first-help\">",
-  "      <summary>ボタンで開けないとき</summary>",
-  "      <div class=\"stack\">",
-  "        <p class=\"note\">下のURLをコピーして、ブラウザで開いてください。</p>",
-  "        <div class=\"copyrow\"><input id=\"admin-url\" readonly aria-label=\"管理ページのURL\"><button type=\"button\" id=\"copy-admin\">コピー</button></div>",
-  "        <p class=\"note\">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>",
-  "        <div class=\"copyrow\"><input id=\"admin-suffix\" readonly aria-label=\"URLのうしろに付ける文字\"><button type=\"button\" id=\"copy-suffix\">コピー</button></div>",
-  "      </div>",
-  "    </details>",
+  "    <h2>準備ができました(あと少しです)</h2>",
+  "    <label class=\"field\"><span>1. いまこのページを開いているURLを、下に貼り付けてください</span>",
+  "      <div class=\"copyrow\"><input id=\"first-url\" inputmode=\"url\" placeholder=\"https://script.google.com/macros/s/…/exec\" aria-describedby=\"first-url-help\"><button type=\"button\" id=\"first-set\">決定</button></div>",
+  "      <small id=\"first-url-help\">ブラウザのいちばん上の欄に出ているURLです(最後が /exec)。デプロイのときに表示された「ウェブアプリのURL」と同じものです。</small></label>",
+  "    <p class=\"error\" id=\"first-error\" role=\"alert\" hidden></p>",
+  "    <div class=\"stack\" id=\"first-go\" hidden>",
+  "      <p><strong>2. 下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。</strong>次からは、そのブックマークから開きます。</p>",
+  "      <a class=\"button primary\" id=\"open-admin\">管理ページを開く</a>",
+  "      <p class=\"note\">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>",
+  "      <details id=\"first-help\">",
+  "        <summary>ボタンで開けないとき</summary>",
+  "        <div class=\"stack\">",
+  "          <p class=\"note\">下のURLをコピーして、ブラウザで開いてください。</p>",
+  "          <div class=\"copyrow\"><input id=\"admin-url\" readonly aria-label=\"管理ページのURL\"><button type=\"button\" id=\"copy-admin\">コピー</button></div>",
+  "          <p class=\"note\">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>",
+  "          <div class=\"copyrow\"><input id=\"admin-suffix\" readonly aria-label=\"URLのうしろに付ける文字\"><button type=\"button\" id=\"copy-suffix\">コピー</button></div>",
+  "        </div>",
+  "      </details>",
+  "    </div>",
   "  </section>",
   "",
   "  <div class=\"wrap-in\" id=\"app\" hidden>",
   "  <section class=\"notice warn\" id=\"base-warn\" hidden>",
-  "    <h2>共有用のURLを確かめてください</h2>",
-  "    <p>相手に送るURLが正しく取れていないかもしれません。デプロイのときに表示された「ウェブアプリのURL」(最後が /exec のもの)を、下の「設定」の「共有URL」に貼り付けて保存してください。</p>",
+  "    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>",
+  "    <p>相手に送るURLを正しく作るために必要です。デプロイのときに表示された「ウェブアプリのURL」(最後が /exec のもの)を貼り付けて「保存」を押してください。保存するまで、新しい日程調整は作れません。</p>",
+  "    <div class=\"copyrow\"><input id=\"base-url\" inputmode=\"url\" placeholder=\"https://script.google.com/macros/s/…/exec\" aria-label=\"ウェブアプリのURL\"><button type=\"button\" id=\"base-set\">保存</button></div>",
+  "    <p class=\"error\" id=\"base-error\" role=\"alert\" hidden></p>",
   "  </section>",
   "",
   "  <section class=\"notice warn\" id=\"fatal\" hidden><p id=\"fatal-text\"></p></section>",
@@ -448,10 +467,10 @@ var ADMIN_HTML_ = [
   "      <textarea id=\"s-template\" rows=\"14\"></textarea>",
   "      <small class=\"keys\">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>",
   "    <details>",
-  "      <summary>相手に送るURLがうまく出ないとき</summary>",
-  "      <label class=\"field\"><span>共有URL <i>(ふつうは空のまま)</i></span>",
+  "      <summary>ウェブアプリのURL(デプロイし直してURLが変わったとき)</summary>",
+  "      <label class=\"field\"><span>ウェブアプリのURL</span>",
   "        <input id=\"s-base\" inputmode=\"url\" placeholder=\"https://script.google.com/macros/s/…/exec\">",
-  "        <small>デプロイのときに表示された「ウェブアプリのURL」を貼り付けます。</small></label>",
+  "        <small>デプロイのときに表示されたURL(最後が /exec)です。相手に送るURLの土台になります。ふつうは変えません。</small></label>",
   "    </details>",
   "    <div class=\"actions\">",
   "      <button type=\"button\" class=\"primary\" id=\"s-save\">設定を保存</button>",
@@ -725,7 +744,30 @@ var ADMIN_HTML_ = [
   "  }",
   "  function sameSet(a, b) { return a.length === b.length && a.every(function (x) { return b.indexOf(x) >= 0; }); }",
   "  $('s-target').addEventListener('change', lockTarget);",
-  "  function checkBase(base, s) { $('base-warn').hidden = !!s.baseUrl || /\\/exec$/.test(base); }",
+  "  /** ウェブアプリのURLをまだ覚えていないあいだは、注意を出し、作成を止める(Google が返すURLは実際と違うことがあるため)。 */",
+  "  function checkBase(s) {",
+  "    $('base-warn').hidden = !!s.baseUrl;",
+  "    $('create').disabled = !s.baseUrl;",
+  "  }",
+  "  /** 貼り付けられたウェブアプリのURLを保存する。うまくいけば、整えたURLを渡して then を呼ぶ。 */",
+  "  function setBase(input, button, errorBox, then) {",
+  "    var label = button.textContent;",
+  "    button.disabled = true; button.textContent = '確かめています…';",
+  "    errorBox.hidden = true;",
+  "    admin('setBase', { url: input.value }).catch(offline).then(function (r) {",
+  "      button.disabled = false; button.textContent = label;",
+  "      if (!r.ok) { errorBox.textContent = r.error || 'うまくいきませんでした。'; errorBox.hidden = false; return; }",
+  "      input.value = r.base;",
+  "      then(r.base);",
+  "    });",
+  "  }",
+  "  $('base-set').addEventListener('click', function () {",
+  "    setBase($('base-url'), $('base-set'), $('base-error'), function (base) {",
+  "      $('s-base').value = base;",
+  "      checkBase({ baseUrl: base });",
+  "      admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {}); // 一覧のURLを出し直す",
+  "    });",
+  "  });",
   "  $('s-reset').addEventListener('click', function () { $('s-template').value = defaultTemplate; $('s-status').textContent = 'はじめの文面に戻しました。「設定を保存」を押すと反映されます。'; });",
   "  $('s-save').addEventListener('click', function () {",
   "    var template = $('s-template').value.replace(/\\r\\n?/g, '\\n').trim();",
@@ -743,7 +785,7 @@ var ADMIN_HTML_ = [
   "        $('s-save').disabled = false;",
   "        if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }",
   "        fillSettings(r.settings, r.calendars);",
-  "        checkBase(r.base, r.settings);",
+  "        checkBase(r.settings);",
   "        $('s-status').textContent = '保存しました。';",
   "        dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す",
   "        Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), showDayEvents);",
@@ -753,11 +795,21 @@ var ADMIN_HTML_ = [
   "",
   "  // ---------- はじめに読み込む ----------",
   "  if (BOOT.firstRun) {",
-  "    // 初回は、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL。このページは、そこを一度開くと出なくなる)",
-  "    var adminUrl = BOOT.base + '?admin=' + KEY;",
-  "    $('admin-url').value = adminUrl;",
-  "    $('admin-suffix').value = '?admin=' + KEY;",
-  "    $('open-admin').setAttribute('href', adminUrl);",
+  "    // 初回は、ウェブアプリのURLを貼り付けてもらい、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL)。",
+  "    // URLを Google に聞かずに貼り付けてもらうのは、Google が返すURLが実際と違うことがあるため。",
+  "    var showGo = function (base) {",
+  "      var adminUrl = base + '?admin=' + KEY;",
+  "      $('admin-url').value = adminUrl;",
+  "      $('admin-suffix').value = '?admin=' + KEY;",
+  "      $('open-admin').setAttribute('href', adminUrl);",
+  "      $('first-go').hidden = false;",
+  "    };",
+  "    $('first-set').addEventListener('click', function () {",
+  "      $('first-go').hidden = true;",
+  "      setBase($('first-url'), $('first-set'), $('first-error'), showGo);",
+  "    });",
+  "    $('first-url').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('first-set').click(); });",
+  "    if (BOOT.baseSet) { $('first-url').value = BOOT.base; showGo(BOOT.base); } // 前に貼り付けたところまで済んでいれば、続きから",
   "    $('first-run').hidden = false;",
   "    return;",
   "  }",
@@ -768,7 +820,7 @@ var ADMIN_HTML_ = [
   "    defaultTemplate = r.defaultTemplate;",
   "    polls = r.polls;",
   "    fillSettings(r.settings, r.calendars);",
-  "    checkBase(r.base, r.settings);",
+  "    checkBase(r.settings);",
   "    renderPolls();",
   "    addRow();",
   "  }, function () { $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; });",
@@ -1132,6 +1184,8 @@ var GUEST_HTML_ = [
 //   ADMIN_KEY          管理ページ用の鍵
 //   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
 //   SETTINGS           {displayName, template, baseUrl, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
+//                      baseUrl は、持ち主に貼り付けてもらった「ウェブアプリのURL」。
+//                      Google に聞いて取れるURL(ScriptApp.getService().getUrl())は、実際とは違うことがあるので当てにしない。
 //   P_<id>             日程調整 {id, title, duration, place, mode, ranges:[{s,e}], created}
 //   B_<id>_<開始時刻>   予約 {start, end, name, company, email, memo, at, eventId, invited}
 
@@ -1147,16 +1201,21 @@ function doGet(e) {
   var key = props.getProperty('ADMIN_KEY') || firstKey_();
   if (isAdmin_(p.admin)) {
     if (!props.getProperty('ADMIN_SEEN')) props.setProperty('ADMIN_SEEN', '1');
-    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: false, base: baseUrl_() });
+    return page_(ADMIN_HTML_, '日程調整(管理ページ)', adminBoot_(key, false));
   }
   if (typeof p.id === 'string' && ID_RE_.test(p.id)) {
     return page_(GUEST_HTML_, '日程調整', { page: 'guest', id: p.id });
   }
   if (!props.getProperty('ADMIN_SEEN')) {
     // 鍵つきのURLで管理ページを開くまでは、初回の案内を出し続ける(閉じたり開き直したりしても、入れなくならないように)
-    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: true, base: baseUrl_() });
+    return page_(ADMIN_HTML_, '日程調整(管理ページ)', adminBoot_(key, true));
   }
   return page_(GUEST_HTML_, '日程調整', { page: 'info' });
+}
+
+/** 管理ページに渡す最初の情報。baseSet: ウェブアプリのURLを、持ち主に貼り付けてもらって覚えたか。 */
+function adminBoot_(key, firstRun) {
+  return { page: 'admin', key: key, firstRun: firstRun, base: baseUrl_(), baseSet: !!settings_().baseUrl };
 }
 
 /** 管理用の鍵を作る。同時に開かれても1つだけになるよう、順番待ちの中で確かめ直す。 */
@@ -1363,7 +1422,24 @@ var ADMIN_ACTIONS_ = {
     };
   },
 
+  /** 持ち主に貼り付けてもらった「ウェブアプリのURL」を覚える(管理ページのURLと、相手に送るURLの土台になる)。 */
+  setBase: function (payload) {
+    var given = typeof payload.url === 'string' ? payload.url.trim().split(/[?#]/)[0] : '';
+    var url = CORE_.webAppUrl(given);
+    if (!url && given && given === serviceUrl_()) url = given; // Google が返すURLと同じものなら、形が違っても受け付ける
+    if (!url) {
+      return { ok: false, error: '最後が /exec で終わるURLを貼り付けてください(デプロイのときに表示された「ウェブアプリのURL」です。いまこのページを開いているURLと同じものです)。' };
+    }
+    var now = settings_();
+    now.baseUrl = url;
+    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify(now));
+    return { ok: true, base: url };
+  },
+
   create: function (payload) {
+    if (!settings_().baseUrl) {
+      return { ok: false, error: '先に、このページの上のほうにある「ウェブアプリのURL」を貼り付けて保存してください(相手に送るURLを正しく作るために必要です)。' };
+    }
     var now = Date.now();
     var checked = CORE_.checkPoll(payload, now);
     if (checked.error) return { ok: false, error: checked.error };
@@ -1395,11 +1471,13 @@ var ADMIN_ACTIONS_ = {
     var name = given('displayName') ? (typeof payload.displayName === 'string' ? payload.displayName.trim() : '') : now.displayName;
     var template = given('template') ? (typeof payload.template === 'string' ? payload.template.replace(/\r\n?/g, '\n').trim() : '') : now.template;
     var baseUrl = given('baseUrl') ? (typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '') : now.baseUrl;
+    baseUrl = CORE_.webAppUrl(baseUrl) || baseUrl; // ウェブアプリのURLなら、うしろの ? 以降などを取り除いて整える
     var target = now.target, watch = now.watch;
     if (name.length > 60) return { ok: false, error: '名前は60文字までにしてください。' };
     if (template.length > 3000) return { ok: false, error: '文面のひな形は3000文字までにしてください。' };
     if (template && template.indexOf('{URL}') < 0) return { ok: false, error: '文面のひな形には {URL} を入れてください(相手が日時を選ぶページのURLが入ります)。' };
-    if (baseUrl && !/^https:\/\/[^\s?#]+$/.test(baseUrl)) return { ok: false, error: '共有URLは https:// で始まるURLにしてください。' };
+    // 変えていなければ、そのまま通す。変えるときは https:// で始まるURLだけ
+    if (baseUrl && baseUrl !== now.baseUrl && !/^https:\/\/[^\s?#]+$/.test(baseUrl)) return { ok: false, error: 'ウェブアプリのURLは https:// で始まるURLにしてください。' };
     if (given('target') || given('watch')) {
       var list = calendarList_();
       var known = function (id, ownedOnly) {
@@ -1523,9 +1601,16 @@ function shownSettings_(list) {
   return out;
 }
 
-/** 共有するURLの土台。設定で上書きしていなければ、このウェブアプリ自身のURL。 */
+/**
+ * 共有するURLの土台。持ち主に貼り付けてもらったURL。
+ * まだ無いときだけ、Google に聞いたURLで代用する(実際とは違うことがあるので、それで日程調整は作らせない)。
+ */
 function baseUrl_() {
-  return settings_().baseUrl || ScriptApp.getService().getUrl();
+  return settings_().baseUrl || serviceUrl_();
+}
+
+function serviceUrl_() {
+  try { return String(ScriptApp.getService().getUrl() || ''); } catch (err) { return ''; }
 }
 
 /** 保存してある文字を読み戻す。無い・壊れているときは null。 */

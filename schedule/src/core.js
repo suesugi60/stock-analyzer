@@ -196,6 +196,17 @@ var CORE_ = (function () {
     return title + '(' + (booking.company ? booking.company + ' ' : '') + booking.name + '様)';
   }
 
+  /**
+   * 持ち主が貼り付けた「ウェブアプリのURL」を整える。使えない形なら ''。
+   * うしろの ? 以降と、アカウントの番号(/u/1 など)は取り除く。URLではなくデプロイIDだけを貼られた場合も受け付ける。
+   */
+  function webAppUrl(input) {
+    var v = text(input).split(/[?#]/)[0].replace(/\/u\/\d+(?=\/)/, '');
+    if (/^AKfycb[A-Za-z0-9_-]{20,}$/.test(v)) return 'https://script.google.com/macros/s/' + v + '/exec';
+    var ok = /^https:\/\/script\.google\.com\/(macros\/|a\/macros\/[A-Za-z0-9.-]+\/|a\/[A-Za-z0-9.-]+\/macros\/)s\/[A-Za-z0-9_-]+\/exec$/.test(v);
+    return ok ? v : '';
+  }
+
   function stamp(ms) {
     var d = new Date(ms);
     return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00Z';
@@ -210,7 +221,7 @@ var CORE_ = (function () {
     toMs: toMs, toLocal: toLocal, fmtDay: fmtDay, fmtTime: fmtTime, fmtSpan: fmtSpan, durLabel: durLabel,
     cleanRanges: cleanRanges, openStarts: openStarts, windowsOf: windowsOf, candidateLines: candidateLines, daysOf: daysOf,
     buildMessage: buildMessage, checkBooking: checkBooking, checkPoll: checkPoll, pollStatus: pollStatus,
-    eventTitle: eventTitle, gcalLink: gcalLink,
+    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE_;

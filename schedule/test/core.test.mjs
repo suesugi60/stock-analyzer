@@ -258,3 +258,24 @@ test('daysOf: 相手の画面用に、開始時刻を日ごとにまとめる', 
   ]);
 });
 
+
+// ---------- ウェブアプリのURL ----------
+test('webAppUrl: 貼り付けられたウェブアプリのURLを整える(うしろの ? 以降と、アカウントの番号 /u/1 を取り除く)', () => {
+  const U = 'https://script.google.com/macros/s/AKfycbx_abc-123/exec';
+  assert.equal(C.webAppUrl(U), U);
+  assert.equal(C.webAppUrl('  ' + U + '?admin=abc#x  '), U);
+  assert.equal(C.webAppUrl('https://script.google.com/macros/u/1/s/AKfycbx_abc-123/exec'), U);
+  const work = 'https://script.google.com/a/macros/example.co.jp/s/AKfycbx_abc-123/exec'; // 会社・学校のアカウントの形
+  assert.equal(C.webAppUrl(work), work);
+  // URLではなく「デプロイID」だけを貼り付けた場合も、URLに直して受け付ける
+  assert.equal(C.webAppUrl('AKfycbx_abc-1234567890123456789012345'), 'https://script.google.com/macros/s/AKfycbx_abc-1234567890123456789012345/exec');
+});
+
+test('webAppUrl: ウェブアプリのURLでないもの(/dev・編集画面・ほかのサイト・http など)は受け付けない', () => {
+  for (const bad of [
+    'https://script.google.com/macros/s/AKfycbx_abc-123/dev', 'https://script.google.com/home/projects/1abc/edit',
+    'https://example.com/macros/s/AKfycbx/exec', 'http://script.google.com/macros/s/AKfycbx/exec',
+    'https://script.google.com/macros/s/AKfycbx/exec/extra', 'https://script.google.com.evil.example/macros/s/AKfycbx/exec',
+    'abc', '', null, undefined, 5,
+  ]) assert.equal(C.webAppUrl(bad), '', String(bad));
+});

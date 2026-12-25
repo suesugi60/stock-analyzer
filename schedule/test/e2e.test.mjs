@@ -31,10 +31,13 @@ async function open(url, viewport = { width: 390, height: 844 }) {
   return page;
 }
 
-/** 初回設定を済ませて、管理ページを開く。 */
+/** 初回設定(ウェブアプリのURLを貼り付ける)を済ませて、管理ページを開く。 */
 async function openAdmin(viewport) {
   const first = await open(srv.url, viewport);
-  const adminUrl = await first.locator('#admin-url').inputValue();
+  await first.locator('#first-url').fill(srv.url);
+  await first.locator('#first-set').click();
+  await first.locator('#open-admin').waitFor({ state: 'visible' });
+  const adminUrl = await first.locator('#open-admin').getAttribute('href');
   await first.context().close();
   const page = await open(adminUrl, viewport);
   await page.locator('#create').waitFor();
@@ -55,22 +58,40 @@ async function createPoll(page, { title = 'お打ち合わせ', date = '2026-12-
   return page.locator('#share-url').inputValue();
 }
 
-test('初回: 管理ページを開くボタンだけが出る。押すと鍵つきのURLに移り、開き直しても使える', async () => {
+test('初回: ウェブアプリのURLを貼り付けると「管理ページを開く」が出る。押すと鍵つきのURLに移り、開き直しても使える', async () => {
   const first = await open(srv.url);
   await first.locator('#first-run').waitFor({ state: 'visible' });
-  assert.equal(await first.locator('#create').isVisible(), false); // 鍵つきのURLに移るまでは作らせない(再読み込みで入れなくなるのを防ぐ)
-  const adminUrl = await first.locator('#admin-url').inputValue();
+  assert.equal(await first.locator('#create').isVisible(), false); // 鍵つきのURLに移るまでは作らせない
+  assert.equal(await first.locator('#open-admin').isVisible(), false); // URLを貼り付けるまで、ボタンは出さない(Googleが返すURLを当てにしない)
+  assert.equal(await first.locator('#first-url').inputValue(), '');
+
+  await first.locator('#first-url').fill('https://script.google.com/macros/s/abc/dev'); // 違うURLを貼った
+  await first.locator('#first-set').click();
+  await first.locator('#first-error').waitFor({ state: 'visible' });
+  assert.ok((await first.locator('#first-error').textContent()).includes('/exec'));
+  assert.equal(await first.locator('#open-admin').isVisible(), false);
+
+  await first.locator('#first-url').fill(srv.url + '?x=1');
+  await first.locator('#first-set').click();
+  await first.locator('#open-admin').waitFor({ state: 'visible' });
+  assert.equal(await first.locator('#first-error').isVisible(), false);
+  const adminUrl = await first.locator('#open-admin').getAttribute('href');
+  assert.ok(adminUrl.startsWith(srv.url + '?admin='), adminUrl);
   assert.match(adminUrl, /\/exec\?admin=[0-9a-f]{64}$/);
-  await first.reload(); // ボタンを押す前に開き直しても(閉じてしまっても)、同じ案内がもう一度出る
-  await first.locator('#first-run').waitFor({ state: 'visible' });
-  assert.equal(await first.locator('#admin-url').inputValue(), adminUrl);
-  // URLが正しく取れない環境でも入れるように、「URLのうしろに付ける文字」も用意しておく
+
+  await first.reload(); // ボタンを押す前に開き直しても(閉じてしまっても)、続きから進められる
+  await first.locator('#open-admin').waitFor({ state: 'visible' });
+  assert.equal(await first.locator('#open-admin').getAttribute('href'), adminUrl);
+  // それでも開けないときのために、「URLのうしろに付ける文字」も用意しておく
   await first.locator('#first-help > summary').click();
+  assert.equal(await first.locator('#admin-url').inputValue(), adminUrl);
   assert.equal(await first.locator('#admin-suffix').inputValue(), adminUrl.slice(adminUrl.indexOf('?')));
+
   await first.locator('#open-admin').click();
   await first.waitForURL(adminUrl);
   await first.locator('#create').waitFor({ state: 'visible' });
   assert.equal(await first.locator('#first-run').isVisible(), false);
+  assert.equal(await first.locator('#base-warn').isVisible(), false);
   await first.reload();
   await first.locator('#create').waitFor({ state: 'visible' });
   const stranger = await open(srv.url); // 鍵なしで開いた人には管理ページを見せない
@@ -338,4 +359,22 @@ test('管理ページ: カレンダーの一覧を読めなかったときは、
   assert.equal(stored.displayName, '上杉');
   assert.equal(stored.watch, null); // 「自分のカレンダーすべて」のまま
   assert.equal(stored.target, '');
+});
+
+test('管理ページ: ウェブアプリのURLをまだ覚えていないとき(前の版から入れ替えたときなど)は、貼り付けてもらうまで作成できない', async () => {
+  const admin = await openAdmin();
+  const stored = JSON.parse(srv.app.state.props.get('SETTINGS'));
+  srv.app.state.props.set('SETTINGS', JSON.stringify({ ...stored, baseUrl: '' }));
+  await admin.reload();
+  await admin.locator('#base-warn').waitFor({ state: 'visible' });
+  assert.equal(await admin.locator('#create').isDisabled(), true);
+  await admin.locator('#base-url').fill('ちがう文字');
+  await admin.locator('#base-set').click();
+  await admin.locator('#base-error').waitFor({ state: 'visible' });
+  await admin.locator('#base-url').fill(srv.url);
+  await admin.locator('#base-set').click();
+  await admin.locator('#base-warn').waitFor({ state: 'hidden' });
+  assert.equal(await admin.locator('#create').isDisabled(), false);
+  const shareUrl = await createPoll(admin);
+  assert.ok(shareUrl.startsWith(srv.url + '?id='), shareUrl);
 });

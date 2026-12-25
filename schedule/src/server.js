@@ -8,6 +8,8 @@
 //   ADMIN_KEY          管理ページ用の鍵
 //   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
 //   SETTINGS           {displayName, template, baseUrl, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
+//                      baseUrl は、持ち主に貼り付けてもらった「ウェブアプリのURL」。
+//                      Google に聞いて取れるURL(ScriptApp.getService().getUrl())は、実際とは違うことがあるので当てにしない。
 //   P_<id>             日程調整 {id, title, duration, place, mode, ranges:[{s,e}], created}
 //   B_<id>_<開始時刻>   予約 {start, end, name, company, email, memo, at, eventId, invited}
 
@@ -23,16 +25,21 @@ function doGet(e) {
   var key = props.getProperty('ADMIN_KEY') || firstKey_();
   if (isAdmin_(p.admin)) {
     if (!props.getProperty('ADMIN_SEEN')) props.setProperty('ADMIN_SEEN', '1');
-    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: false, base: baseUrl_() });
+    return page_(ADMIN_HTML_, '日程調整(管理ページ)', adminBoot_(key, false));
   }
   if (typeof p.id === 'string' && ID_RE_.test(p.id)) {
     return page_(GUEST_HTML_, '日程調整', { page: 'guest', id: p.id });
   }
   if (!props.getProperty('ADMIN_SEEN')) {
     // 鍵つきのURLで管理ページを開くまでは、初回の案内を出し続ける(閉じたり開き直したりしても、入れなくならないように)
-    return page_(ADMIN_HTML_, '日程調整(管理ページ)', { page: 'admin', key: key, firstRun: true, base: baseUrl_() });
+    return page_(ADMIN_HTML_, '日程調整(管理ページ)', adminBoot_(key, true));
   }
   return page_(GUEST_HTML_, '日程調整', { page: 'info' });
+}
+
+/** 管理ページに渡す最初の情報。baseSet: ウェブアプリのURLを、持ち主に貼り付けてもらって覚えたか。 */
+function adminBoot_(key, firstRun) {
+  return { page: 'admin', key: key, firstRun: firstRun, base: baseUrl_(), baseSet: !!settings_().baseUrl };
 }
 
 /** 管理用の鍵を作る。同時に開かれても1つだけになるよう、順番待ちの中で確かめ直す。 */
@@ -239,7 +246,24 @@ var ADMIN_ACTIONS_ = {
     };
   },
 
+  /** 持ち主に貼り付けてもらった「ウェブアプリのURL」を覚える(管理ページのURLと、相手に送るURLの土台になる)。 */
+  setBase: function (payload) {
+    var given = typeof payload.url === 'string' ? payload.url.trim().split(/[?#]/)[0] : '';
+    var url = CORE_.webAppUrl(given);
+    if (!url && given && given === serviceUrl_()) url = given; // Google が返すURLと同じものなら、形が違っても受け付ける
+    if (!url) {
+      return { ok: false, error: '最後が /exec で終わるURLを貼り付けてください(デプロイのときに表示された「ウェブアプリのURL」です。いまこのページを開いているURLと同じものです)。' };
+    }
+    var now = settings_();
+    now.baseUrl = url;
+    PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify(now));
+    return { ok: true, base: url };
+  },
+
   create: function (payload) {
+    if (!settings_().baseUrl) {
+      return { ok: false, error: '先に、このページの上のほうにある「ウェブアプリのURL」を貼り付けて保存してください(相手に送るURLを正しく作るために必要です)。' };
+    }
     var now = Date.now();
     var checked = CORE_.checkPoll(payload, now);
     if (checked.error) return { ok: false, error: checked.error };
@@ -271,11 +295,13 @@ var ADMIN_ACTIONS_ = {
     var name = given('displayName') ? (typeof payload.displayName === 'string' ? payload.displayName.trim() : '') : now.displayName;
     var template = given('template') ? (typeof payload.template === 'string' ? payload.template.replace(/\r\n?/g, '\n').trim() : '') : now.template;
     var baseUrl = given('baseUrl') ? (typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '') : now.baseUrl;
+    baseUrl = CORE_.webAppUrl(baseUrl) || baseUrl; // ウェブアプリのURLなら、うしろの ? 以降などを取り除いて整える
     var target = now.target, watch = now.watch;
     if (name.length > 60) return { ok: false, error: '名前は60文字までにしてください。' };
     if (template.length > 3000) return { ok: false, error: '文面のひな形は3000文字までにしてください。' };
     if (template && template.indexOf('{URL}') < 0) return { ok: false, error: '文面のひな形には {URL} を入れてください(相手が日時を選ぶページのURLが入ります)。' };
-    if (baseUrl && !/^https:\/\/[^\s?#]+$/.test(baseUrl)) return { ok: false, error: '共有URLは https:// で始まるURLにしてください。' };
+    // 変えていなければ、そのまま通す。変えるときは https:// で始まるURLだけ
+    if (baseUrl && baseUrl !== now.baseUrl && !/^https:\/\/[^\s?#]+$/.test(baseUrl)) return { ok: false, error: 'ウェブアプリのURLは https:// で始まるURLにしてください。' };
     if (given('target') || given('watch')) {
       var list = calendarList_();
       var known = function (id, ownedOnly) {
@@ -399,9 +425,16 @@ function shownSettings_(list) {
   return out;
 }
 
-/** 共有するURLの土台。設定で上書きしていなければ、このウェブアプリ自身のURL。 */
+/**
+ * 共有するURLの土台。持ち主に貼り付けてもらったURL。
+ * まだ無いときだけ、Google に聞いたURLで代用する(実際とは違うことがあるので、それで日程調整は作らせない)。
+ */
 function baseUrl_() {
-  return settings_().baseUrl || ScriptApp.getService().getUrl();
+  return settings_().baseUrl || serviceUrl_();
+}
+
+function serviceUrl_() {
+  try { return String(ScriptApp.getService().getUrl() || ''); } catch (err) { return ''; }
 }
 
 /** 保存してある文字を読み戻す。無い・壊れているときは null。 */
