@@ -220,8 +220,24 @@ var CORE_ = (function () {
    * 無いとき・ウェブアプリのURLから番号を取り出せないときは、Google のページのURL。
    */
   function shareUrl(base, guestPage, id) {
+    var d = deployId(base);
+    return guestPage && d ? guestPage + '?d=' + d + '&id=' + id : base + '?id=' + id;
+  }
+  /** ウェブアプリのURLから「デプロイの番号」を取り出す。取り出せないときは ''。 */
+  function deployId(base) {
     var m = /^https:\/\/script\.google\.com\/(?:[A-Za-z0-9.\/-]*\/)?s\/([A-Za-z0-9_-]+)\/exec$/.exec(text(base));
-    return guestPage && m ? guestPage + '?d=' + m[1] + '&id=' + id : base + '?id=' + id;
+    return m ? m[1] : '';
+  }
+
+  /**
+   * 管理ページのURL。
+   * Google の外に置いたページがあれば、その隣の admin.html にする。鍵は # のうしろに付ける(# のうしろは、ページを置いているサーバーへ送られない)。
+   * 無いとき・ウェブアプリのURLから番号を取り出せないときは、Google のページのURL。
+   */
+  function adminUrl(base, guestPage, key) {
+    var d = deployId(base);
+    if (!guestPage || !d) return base + '?admin=' + key;
+    return text(guestPage).replace(/[^\/]*$/, '') + 'admin.html#d=' + d + '&k=' + key;
   }
 
   function stamp(ms) {
@@ -238,7 +254,7 @@ var CORE_ = (function () {
     toMs: toMs, toLocal: toLocal, fmtDay: fmtDay, fmtTime: fmtTime, fmtSpan: fmtSpan, durLabel: durLabel,
     cleanRanges: cleanRanges, openStarts: openStarts, windowsOf: windowsOf, candidateLines: candidateLines, daysOf: daysOf,
     buildMessage: buildMessage, checkBooking: checkBooking, checkPoll: checkPoll, pollStatus: pollStatus,
-    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl, shareUrl: shareUrl,
+    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl, shareUrl: shareUrl, adminUrl: adminUrl,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE_;
@@ -401,7 +417,20 @@ var ADMIN_HTML_ = [
   "    </div>",
   "  </section>",
   "",
+  "  <section class=\"notice\" id=\"connect\" hidden>",
+  "    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>",
+  "    <label class=\"field\"><span>Apps Script でデプロイしたときに表示された「ウェブアプリのURL」</span>",
+  "      <div class=\"copyrow\"><input id=\"connect-url\" inputmode=\"url\" placeholder=\"https://script.google.com/macros/s/…/exec\" aria-describedby=\"connect-help\"><button type=\"button\" class=\"primary\" id=\"connect-set\">つなぐ</button></div>",
+  "      <small id=\"connect-help\">最後が /exec で終わるURLです。前に使っていた管理ページのURL(…/exec?admin=…)を貼り付けてもかまいません。</small></label>",
+  "    <p class=\"error\" id=\"connect-error\" role=\"alert\" hidden></p>",
+  "  </section>",
+  "",
   "  <div class=\"wrap-in\" id=\"app\" hidden>",
+  "  <section class=\"notice\" id=\"keep-note\" hidden>",
+  "    <h2>このページをブックマーク(お気に入り)に入れてください</h2>",
+  "    <p>次からは、そのブックマークから開きます。スマホなど、ほかの端末で使うときも、このページのURLをそのまま開きます。</p>",
+  "    <p class=\"note\">このページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください(画面の写真を送るときは、URLの欄が写らないようにしてください)。</p>",
+  "  </section>",
   "  <section class=\"notice warn\" id=\"base-warn\" hidden>",
   "    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>",
   "    <p>相手に送るURLを正しく作るために必要です。デプロイのときに表示された「ウェブアプリのURL」(最後が /exec のもの)を貼り付けて「保存」を押してください。保存するまで、新しい日程調整は作れません。</p>",
@@ -452,7 +481,7 @@ var ADMIN_HTML_ = [
   "    <p><a id=\"open-guest\" target=\"_blank\" rel=\"noopener\">相手に見える画面を確かめる</a> <span class=\"note\">(はじめて送る前に、一度開いてみてください)</span></p>",
   "  </section>",
   "",
-  "  <section class=\"head\">",
+  "  <section class=\"head\" id=\"list\">",
   "    <h2>作成済みの日程調整</h2>",
   "    <div id=\"polls\"><p class=\"note\">読み込んでいます…</p></div>",
   "  </section>",
@@ -485,6 +514,9 @@ var ADMIN_HTML_ = [
   "        <label class=\"field\"><span>相手用ページのURL</span>",
   "          <input id=\"s-guest\" inputmode=\"url\" placeholder=\"(空のとき: Google のページを使います)\">",
   "          <small>相手に送るURLの置き場所です。Google の外に置いたページなので、相手が Google に複数ログインしていても開けます。空にすると Google のページを使いますが、相手によっては開けないことがあります。</small></label>",
+  "        <div class=\"field\" id=\"s-rotate-box\" hidden><span>管理ページのURL</span>",
+  "          <div><button type=\"button\" id=\"s-rotate\">管理ページのURLを作り直す</button></div>",
+  "          <small>管理ページのURLをほかの人に知られてしまったときに使います。いまのURL(ブックマーク)は使えなくなり、新しいURLに変わります。日程調整や設定は残ります。</small></div>",
   "      </div>",
   "    </details>",
   "    <div class=\"actions\">",
@@ -502,20 +534,22 @@ var ADMIN_HTML_ = [
   "",
   "/**",
   " * Google の外に置いたページから、Google 側を呼ぶ(BOOT.api がウェブアプリのURL)。",
-  " * ログインの情報(Cookie)は送らない。相手が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。",
+  " * ログインの情報(Cookie)は送らない。開いた人が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。",
   " * 送り方は、ブラウザが事前の確認をしない形(GET か、text/plain の POST)にする。Google 側は事前の確認に答えないため。",
   " */",
-  "function callHttp(name, arg) {",
+  "function callHttp(name, arg, action, payload) {",
   "  var url = BOOT.api;",
   "  var opt = { credentials: 'omit', cache: 'no-store', redirect: 'follow' };",
-  "  if (name === 'apiGuestLoad') {",
-  "    url += '?api=load&id=' + encodeURIComponent(arg);",
-  "  } else if (name === 'apiGuestBook') {",
+  "  var send = null;",
+  "  if (name === 'apiGuestLoad') url += '?api=load&id=' + encodeURIComponent(arg);",
+  "  else if (name === 'apiGuestBook') send = { api: 'book', req: arg };",
+  "  else if (name === 'apiClaim') send = { api: 'claim' }; // 管理用の鍵を受け取る(まだ誰も受け取っていないときだけ)",
+  "  else if (name === 'apiAdmin') send = { api: 'admin', key: arg, action: action, payload: payload, seen: true };",
+  "  else return Promise.reject(new Error('unknown api: ' + name));",
+  "  if (send) {",
   "    opt.method = 'POST';",
   "    opt.headers = { 'Content-Type': 'text/plain;charset=utf-8' };",
-  "    opt.body = JSON.stringify({ api: 'book', req: arg });",
-  "  } else {",
-  "    return Promise.reject(new Error('unknown api: ' + name));",
+  "    opt.body = JSON.stringify(send);",
   "  }",
   "  var timer = null;",
   "  if (typeof AbortController === 'function') { // 返事が来ないまま待ち続けないように",
@@ -532,7 +566,7 @@ var ADMIN_HTML_ = [
   "",
   "/** Google 側の関数を呼ぶ。結果は Promise で受け取る。 */",
   "function call(name, a, b, c) {",
-  "  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a);",
+  "  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a, b, c);",
   "  var count = arguments.length - 1;",
   "  return new Promise(function (resolve, reject) {",
   "    var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);",
@@ -581,6 +615,7 @@ var ADMIN_HTML_ = [
   "<script>",
   "(function () {",
   "  var KEY = BOOT.key;",
+  "  var SITE = !!BOOT.site; // Google の外に置いた管理ページ",
   "  var today = '';",
   "  var defaultTemplate = '';",
   "  var polls = [];",
@@ -589,16 +624,63 @@ var ADMIN_HTML_ = [
   "  var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)",
   "  var STATUS = { open: '受付中', booked: '確定', expired: '終了' };",
   "",
+  "  /** 使えないことを知らせて、作成の欄などを片づける。 */",
+  "  function fatal(text) {",
+  "    $('fatal-text').textContent = text;",
+  "    $('fatal').hidden = false;",
+  "    $('app').hidden = false;",
+  "    ['form', 'result', 'list', 'settings', 'keep-note', 'base-warn', 'connect'].forEach(function (id) { $(id).hidden = true; });",
+  "  }",
   "  function admin(action, payload) {",
   "    return call('apiAdmin', KEY, action, payload || {}).then(function (r) {",
   "      if (r && r.reason === 'forbidden') {",
-  "        $('fatal-text').textContent = 'このURLでは管理ページを使えません。控えておいた管理ページのURLで開き直してください。';",
-  "        $('fatal').hidden = false;",
-  "        $('form').hidden = true;",
+  "        if (SITE) forget(); // 使えなくなった鍵は、覚えたままにしない",
+  "        // 外のページを開いた直後だけは、鍵の受け取り直しを試す(start の中)。それ以外は、使えないことを知らせる",
+  "        if (!(SITE && action === 'init' && !started && !retried)) fatal(SITE ? CLAIMED : 'このURLでは管理ページを使えません。控えておいた管理ページのURLで開き直してください。');",
   "      }",
   "      return r || { ok: false, error: 'うまくいきませんでした。' };",
   "    });",
   "  }",
+  "",
+  "  // ---------- Google の外に置いた管理ページ(BOOT.site)のときの、鍵のやりとり ----------",
+  "  // 鍵は「このブラウザの保存場所」と「URLの # のうしろ」に置く(# のうしろは、ページを置いているサーバーへ送られない)。",
+  "  var STORE = 'schedule-admin';",
+  "  function remembered() {",
+  "    try {",
+  "      var v = JSON.parse(localStorage.getItem(STORE) || 'null');",
+  "      return v && /^[A-Za-z0-9_-]{4,200}$/.test(v.d) && /^[0-9a-f]{64}$/.test(v.k) ? v : null;",
+  "    } catch (e) { return null; }",
+  "  }",
+  "  function remember() {",
+  "    try { localStorage.setItem(STORE, JSON.stringify({ d: BOOT.d, k: KEY })); } catch (e) { /* 保存できないブラウザでは、URLだけが頼り */ }",
+  "    try { history.replaceState(null, '', location.pathname + '#d=' + BOOT.d + '&k=' + KEY); } catch (e) { location.hash = 'd=' + BOOT.d + '&k=' + KEY; }",
+  "  }",
+  "  function forget() {",
+  "    try { var v = remembered(); if (v && v.k === KEY) localStorage.removeItem(STORE); } catch (e) { /* 何もしない */ }",
+  "  }",
+  "  function useDeploy(d) { BOOT.d = d; BOOT.api = 'https://script.google.com/macros/s/' + d + '/exec'; }",
+  "  /** 貼り付けられたURLから「デプロイの番号」と(あれば)鍵を取り出す。 */",
+  "  function parsePasted(input) {",
+  "    var raw = String(input || '').trim();",
+  "    var key = (/[?&#]admin=([0-9a-f]{64})(?:[&#]|$)/.exec(raw) || /[#&]k=([0-9a-f]{64})(?:&|$)/.exec(raw) || [])[1] || '';",
+  "    var dHash = (/[?#&]d=([A-Za-z0-9_-]{4,200})(?:[&#]|$)/.exec(raw) || [])[1] || ''; // この管理ページのURLを貼ったとき",
+  "    var plain = raw.split(/[?#]/)[0];",
+  "    var m = /^https:\\/\\/script\\.google\\.com\\/(?:[A-Za-z0-9.\\/-]*\\/)?s\\/([A-Za-z0-9_-]{4,200})\\/exec$/.exec(plain);",
+  "    var d = m ? m[1] : (/^AKfycb[A-Za-z0-9_-]{20,194}$/.test(plain) ? plain : dHash);",
+  "    return d ? { d: d, k: key } : null;",
+  "  }",
+  "  var CANNOT_REACH = 'Google と通信できませんでした。電波のよいところで、ページを開き直してください。何度やっても同じときは、Apps Script の「デプロイ」→「デプロイを管理」で、鉛筆のボタンから「バージョン」を「新バージョン」にしてデプロイし直したか、アクセスできるユーザーが「全員」になっているかを確かめてください。';",
+  "  var OLD_CODE = 'Google 側のプログラムが、まだ前の版のままです。Apps Script で「デプロイ」→「デプロイを管理」→ 鉛筆のボタン →「バージョン」を「新バージョン」にして「デプロイ」を押してから、このページを開き直してください。';",
+  "  var CLAIMED = 'この日程調整の管理ページは、すでに別のURLで使われています。ブックマークしておいた管理ページを開いてください。見つからないときは、Apps Script の画面で、上の欄から「showAdminUrl」を選んで「実行」を押すと、管理ページのURLが「実行ログ」に出ます。';",
+  "  /** まだ誰も鍵を受け取っていなければ、受け取る。 */",
+  "  function claim() {",
+  "    return call('apiClaim').then(function (r) {",
+  "      if (r && r.ok && /^[0-9a-f]{64}$/.test(r.key)) { KEY = r.key; remember(); return true; }",
+  "      fatal(r && r.reason === 'claimed' ? CLAIMED : OLD_CODE);",
+  "      return false;",
+  "    }, function () { fatal(CANNOT_REACH); return false; });",
+  "  }",
+  "",
   "  function offline() { return { ok: false, error: '通信に失敗しました。電波のよいところで、もう一度お試しください。' }; }",
   "  function formError(text) { $('form-error').textContent = text || ''; $('form-error').hidden = !text; }",
   "",
@@ -860,17 +942,80 @@ var ADMIN_HTML_ = [
   "    $('first-run').hidden = false;",
   "    return;",
   "  }",
-  "  $('app').hidden = false;",
-  "  admin('init').then(function (r) {",
-  "    if (!r.ok) { if ($('fatal').hidden) $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; return; }",
+  "  var started = false; // 一度でも画面に出せたか",
+  "  var retried = false; // 鍵の受け取り直しを試したか",
+  "  function show(r) {",
   "    today = r.today;",
   "    defaultTemplate = r.defaultTemplate;",
   "    polls = r.polls;",
   "    fillSettings(r.settings, r.calendars);",
   "    checkBase(r.settings);",
   "    renderPolls();",
-  "    addRow();",
-  "  }, function () { $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; });",
+  "    if (!started) addRow();",
+  "    started = true;",
+  "  }",
+  "  function start() {",
+  "    $('app').hidden = false;",
+  "    return admin('init').then(function (r) {",
+  "      if (!r.ok && SITE && r.reason === 'forbidden' && !started && !retried) {",
+  "        // 持っている鍵が使えない。鍵が捨てられたあとで、まだ誰も受け取っていなければ、受け取り直す",
+  "        retried = true; KEY = '';",
+  "        return claim().then(function (ok) { if (ok) { $('keep-note').hidden = false; return start(); } });",
+  "      }",
+  "      if (!r.ok) { if ($('fatal').hidden) { if (SITE) fatal(r.reason === 'invalid' ? OLD_CODE : CANNOT_REACH); else $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; } return; }",
+  "      // 外のページでは、いま通信している相手(ウェブアプリのURL)を、相手に送るURLの土台として覚えさせる",
+  "      if (SITE && r.settings.baseUrl !== BOOT.api) {",
+  "        return admin('setBase', { url: BOOT.api }).then(function (set) {",
+  "          if (set.ok) r.settings.baseUrl = set.base;",
+  "          show(r);",
+  "          if (set.ok) admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {}); // 一覧のURLを新しい土台で出し直す",
+  "        });",
+  "      }",
+  "      show(r);",
+  "    }, function () { if (SITE) fatal(CANNOT_REACH); else $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; });",
+  "  }",
+  "  if (!SITE) { start(); return; }",
+  "",
+  "  // ---------- Google の外に置いた管理ページ ----------",
+  "  $('s-rotate-box').hidden = false;",
+  "  $('s-rotate').addEventListener('click', function () {",
+  "    var button = $('s-rotate');",
+  "    if (!button.dataset.armed) { // 押しまちがいで変わらないように、2回押してもらう",
+  "      button.dataset.armed = '1'; button.textContent = 'もう一度押すと作り直します';",
+  "      setTimeout(function () { delete button.dataset.armed; button.textContent = '管理ページのURLを作り直す'; }, 5000);",
+  "      return;",
+  "    }",
+  "    delete button.dataset.armed; button.textContent = '管理ページのURLを作り直す'; button.disabled = true;",
+  "    $('s-status').textContent = '作り直しています…';",
+  "    admin('release').catch(offline).then(function (r) {",
+  "      if (!r.ok) { button.disabled = false; $('s-status').textContent = r.error || '作り直せませんでした。'; return; }",
+  "      forget();",
+  "      claim().then(function (ok) {",
+  "        button.disabled = false;",
+  "        if (ok) { $('s-status').textContent = '管理ページのURLを作り直しました。このページをブックマークに入れ直してください(前のURLは、もう使えません)。'; $('keep-note').hidden = false; }",
+  "      });",
+  "    });",
+  "  });",
+  "  function begin() {",
+  "    $('connect').hidden = true;",
+  "    if (KEY) { remember(); return start(); }",
+  "    return claim().then(function (ok) { if (ok) { $('keep-note').hidden = false; return start(); } });",
+  "  }",
+  "  var kept = remembered();",
+  "  if (!BOOT.d && kept) { useDeploy(kept.d); KEY = kept.k; }",
+  "  else if (BOOT.d && !KEY && kept && kept.d === BOOT.d) KEY = kept.k;",
+  "  if (BOOT.d) { begin(); return; }",
+  "  var connect = function () {",
+  "    var got = parsePasted($('connect-url').value);",
+  "    $('connect-error').hidden = !!got;",
+  "    if (!got) { $('connect-error').textContent = '最後が /exec で終わるURLを貼り付けてください(Apps Script でデプロイしたときに表示された「ウェブアプリのURL」です)。'; return; }",
+  "    useDeploy(got.d);",
+  "    KEY = got.k || ((kept && kept.d === got.d) ? kept.k : '');",
+  "    begin();",
+  "  };",
+  "  $('connect-set').addEventListener('click', connect);",
+  "  $('connect-url').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });",
+  "  $('connect').hidden = false;",
   "})();",
   "</script>",
   "</body>",
@@ -1059,20 +1204,22 @@ var GUEST_HTML_ = [
   "",
   "/**",
   " * Google の外に置いたページから、Google 側を呼ぶ(BOOT.api がウェブアプリのURL)。",
-  " * ログインの情報(Cookie)は送らない。相手が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。",
+  " * ログインの情報(Cookie)は送らない。開いた人が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。",
   " * 送り方は、ブラウザが事前の確認をしない形(GET か、text/plain の POST)にする。Google 側は事前の確認に答えないため。",
   " */",
-  "function callHttp(name, arg) {",
+  "function callHttp(name, arg, action, payload) {",
   "  var url = BOOT.api;",
   "  var opt = { credentials: 'omit', cache: 'no-store', redirect: 'follow' };",
-  "  if (name === 'apiGuestLoad') {",
-  "    url += '?api=load&id=' + encodeURIComponent(arg);",
-  "  } else if (name === 'apiGuestBook') {",
+  "  var send = null;",
+  "  if (name === 'apiGuestLoad') url += '?api=load&id=' + encodeURIComponent(arg);",
+  "  else if (name === 'apiGuestBook') send = { api: 'book', req: arg };",
+  "  else if (name === 'apiClaim') send = { api: 'claim' }; // 管理用の鍵を受け取る(まだ誰も受け取っていないときだけ)",
+  "  else if (name === 'apiAdmin') send = { api: 'admin', key: arg, action: action, payload: payload, seen: true };",
+  "  else return Promise.reject(new Error('unknown api: ' + name));",
+  "  if (send) {",
   "    opt.method = 'POST';",
   "    opt.headers = { 'Content-Type': 'text/plain;charset=utf-8' };",
-  "    opt.body = JSON.stringify({ api: 'book', req: arg });",
-  "  } else {",
-  "    return Promise.reject(new Error('unknown api: ' + name));",
+  "    opt.body = JSON.stringify(send);",
   "  }",
   "  var timer = null;",
   "  if (typeof AbortController === 'function') { // 返事が来ないまま待ち続けないように",
@@ -1089,7 +1236,7 @@ var GUEST_HTML_ = [
   "",
   "/** Google 側の関数を呼ぶ。結果は Promise で受け取る。 */",
   "function call(name, a, b, c) {",
-  "  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a);",
+  "  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a, b, c);",
   "  var count = arguments.length - 1;",
   "  return new Promise(function (resolve, reject) {",
   "    var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);",
@@ -1260,7 +1407,7 @@ var GUEST_HTML_ = [
 //
 // 保存先(スクリプトのプロパティ):
 //   ADMIN_KEY          管理ページ用の鍵
-//   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
+//   ADMIN_SEEN         鍵つきで管理ページを開いたことがあれば '1'(それまでは、初回の案内を出し続け、Google の外の管理ページにも鍵を渡す)
 //   SETTINGS           {displayName, template, baseUrl, guestPage, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
 //                      guestPage は、相手用ページの置き場所。無ければ GUEST_PAGE_、'' なら Google のページを使う。
 //                      baseUrl は、持ち主に貼り付けてもらった「ウェブアプリのURL」。
@@ -1313,10 +1460,15 @@ function doPost(e) {
   var out;
   try {
     var body = e && e.postData && typeof e.postData.contents === 'string' ? e.postData.contents : '';
-    var msg = body.length <= 8000 ? json_(body) : null;
+    var msg = body.length <= 20000 ? json_(body) : null;
     if (msg && msg.api === 'book' && msg.req && typeof msg.req === 'object' && !Array.isArray(msg.req)) {
-      out = apiGuestBook(msg.req);
-    } else {
+      out = body.length <= 8000 ? apiGuestBook(msg.req) : null;
+    } else if (msg && msg.api === 'claim') {
+      out = claim_();
+    } else if (msg && msg.api === 'admin') {
+      out = adminHttp_(msg);
+    }
+    if (!out) {
       out = { ok: false, reason: 'invalid', error: '送られた内容を読み取れませんでした。ページを開き直して、もう一度お試しください。' };
     }
   } catch (err) {
@@ -1325,6 +1477,24 @@ function doPost(e) {
   return jsonOut_(out);
 }
 
+/**
+ * 管理ページ(Google の外に置いたページ)に、管理用の鍵を渡す。
+ * 渡すのは、鍵つきで管理ページを開いた人がまだいない間だけ(Google のページの「初回の案内」と同じ決まり)。
+ */
+function claim_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ADMIN_SEEN')) return { ok: false, reason: 'claimed' };
+  return { ok: true, key: props.getProperty('ADMIN_KEY') || firstKey_() };
+}
+/** 管理ページ(Google の外に置いたページ)からの操作。鍵が合っているときだけ動く。 */
+function adminHttp_(msg) {
+  if (msg.seen === true && isAdmin_(msg.key)) { // 鍵を控えたページからの操作。これ以降、鍵を持たない人には渡さない
+    var props = PropertiesService.getScriptProperties();
+    if (!props.getProperty('ADMIN_SEEN')) props.setProperty('ADMIN_SEEN', '1');
+  }
+  var payload = msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload) ? msg.payload : {};
+  return apiAdmin(msg.key, msg.action, payload);
+}
 function jsonOut_(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -1361,7 +1531,9 @@ function showAdminUrl() {
   var key = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
   // この関数は外からも呼べてしまうので、鍵は作らず、何も返さない(ログに出すだけ)
   if (!key) { Logger.log('まだ初回設定が済んでいません。ウェブアプリのURLを開いてください。'); return; }
-  Logger.log('管理ページ: ' + baseUrl_() + '?admin=' + key);
+  var outside = CORE_.adminUrl(baseUrl_(), guestPage_(), key);
+  if (outside.indexOf('?admin=') < 0) Logger.log('管理ページ(ふだん使うほう): ' + outside);
+  Logger.log('管理ページ(Google のページ): ' + baseUrl_() + '?admin=' + key);
   Logger.log('上のURLで開けないときは、ウェブアプリのURL(最後が /exec のもの)のうしろに、次の文字を付けて開いてください: ?admin=' + key);
 }
 
@@ -1536,6 +1708,17 @@ var ADMIN_ACTIONS_ = {
       owner: Session.getEffectiveUser().getEmail(),
       today: CORE_.toLocal(now).slice(0, 10), // 画面の「今日」は端末の時計ではなく日本時間で決める
     };
+  },
+
+  /**
+   * いまの管理用の鍵を捨てる(管理ページのURLを作り直すとき)。日程調整や設定は残る。
+   * このあと最初に鍵を受け取った人が、新しい持ち主になる。
+   */
+  release: function () {
+    var props = PropertiesService.getScriptProperties();
+    props.deleteProperty('ADMIN_KEY');
+    props.deleteProperty('ADMIN_SEEN');
+    return { ok: true };
   },
 
   /** 持ち主に貼り付けてもらった「ウェブアプリのURL」を覚える(管理ページのURLと、相手に送るURLの土台になる)。 */

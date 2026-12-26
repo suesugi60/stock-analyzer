@@ -1,0 +1,772 @@
+<!doctype html>
+<!-- このファイルは自動で作られています。直すときは schedule/src/ を直して node schedule/build.mjs を実行します。 -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>日程調整(管理ページ)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">
+<style>:root {
+  /* 縦1列。明るい灰緑の地に白い紙、深い青緑を1色だけ効かせる。仕事相手に見せる落ち着いた見た目。 */
+  --bg: #eef2f1;
+  --bg-soft: #f6f8f7;
+  --surface: #ffffff;
+  --ink: #17282a;
+  --muted: #586769;
+  --line: #d3dcda;
+  --accent: #0a6b62;
+  --accent-ink: #ffffff;
+  --accent-soft: #e0f0ed;
+  --warn-bg: #fff3d6;
+  --warn-ink: #6f4400;
+  --danger: #b3261e;
+  --radius: 12px;
+  --font: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic Medium", "Noto Sans JP", Meiryo, system-ui, sans-serif;
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.7 var(--font); }
+.wrap { max-width: 560px; margin: 0 auto; padding: 28px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+.wrap.wide { max-width: 720px; }
+.wrap-in { display: flex; flex-direction: column; gap: 20px; }
+
+h1 { font-size: 22px; line-height: 1.45; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+h2 { font-size: 16px; line-height: 1.5; margin: 0; }
+h3 { font-size: 15px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+p { margin: 0; }
+.eyebrow { font-size: 13px; font-weight: 700; color: var(--accent); letter-spacing: .04em; overflow-wrap: anywhere; }
+.note, small { font-size: 13px; line-height: 1.6; color: var(--muted); }
+.head { display: flex; flex-direction: column; gap: 6px; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 4px 0 0; font-size: 14px; }
+.meta div { display: flex; gap: 8px; min-width: 0; }
+.meta dt { color: var(--muted); flex: none; }
+.meta dd { margin: 0; overflow-wrap: anywhere; }
+
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 16px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.card.result { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.notice { background: var(--accent-soft); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.notice.warn { background: var(--warn-bg); color: var(--warn-ink); }
+
+.field { display: flex; flex-direction: column; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.field > span, legend { font-size: 13px; font-weight: 700; padding: 0; }
+legend { margin-bottom: 6px; }
+.field i { font-style: normal; font-weight: 400; color: var(--muted); }
+.req { font-style: normal; font-size: 11px; font-weight: 700; color: var(--accent-ink); background: var(--accent); border-radius: 4px; padding: 1px 6px; margin-left: 6px; vertical-align: 1px; }
+.two { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 600px) { .two { grid-template-columns: 180px 1fr; } }
+
+input, select, textarea, button { font: inherit; color: inherit; }
+input, select, textarea { width: 100%; min-width: 0; min-height: 46px; padding: 9px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+input[readonly] { background: var(--bg-soft); color: var(--muted); }
+textarea { line-height: 1.7; resize: vertical; }
+input[type="radio"], input[type="checkbox"] { width: 20px; min-height: 20px; height: 20px; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.radio { display: flex; align-items: center; gap: 10px; min-height: 40px; overflow-wrap: anywhere; }
+
+button, a.button { cursor: pointer; min-height: 46px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; text-align: center; }
+button.primary, a.button.primary { min-height: 52px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+button.ghost { border-style: dashed; color: var(--accent); background: transparent; }
+button.danger { color: var(--danger); }
+button.danger.armed { background: var(--danger); border-color: var(--danger); color: #fff; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid #5fb3aa; outline-offset: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions .primary { flex: 1 1 200px; }
+.copyrow { display: flex; gap: 8px; }
+.copyrow input { flex: 1; }
+.copyrow button { flex: none; }
+.error { background: #fdecea; color: var(--danger); border-radius: 8px; padding: 10px 12px; font-weight: 600; }
+
+/* 相手の画面: 日ごとの時刻ボタン */
+#days { display: flex; flex-direction: column; gap: 18px; }
+.day { display: flex; flex-direction: column; gap: 8px; }
+.times { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.time { min-height: 48px; padding: 4px; font-variant-numeric: tabular-nums; }
+.time[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.done { align-items: center; text-align: center; padding: 32px 16px; }
+.done-mark { width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; }
+.done-when { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 管理ページ: 空いている日時の行 */
+#ranges { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.range-row { display: grid; grid-template-columns: 1fr auto 1fr 46px; grid-template-areas: "date date date del" "from tilde to to" "ev ev ev ev"; gap: 8px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-soft); }
+.range-row .r-date { grid-area: date; }
+.range-row .r-from { grid-area: from; }
+.range-row .r-to { grid-area: to; }
+.range-row .tilde { grid-area: tilde; }
+.range-row .r-del { grid-area: del; padding: 0; color: var(--muted); }
+.range-row .r-events { grid-area: ev; font-size: 13px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+@media (min-width: 600px) {
+  .range-row { grid-template-columns: 1.4fr 1fr auto 1fr 46px; grid-template-areas: "date from tilde to del" "ev ev ev ev ev"; }
+}
+
+/* 管理ページ: 作成済みの一覧 */
+#polls { display: flex; flex-direction: column; gap: 12px; }
+.poll { gap: 10px; }
+.poll-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pill { flex: none; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 10px; background: var(--accent-soft); color: var(--accent); }
+.pill.booked { background: var(--accent); color: var(--accent-ink); }
+.pill.expired { background: var(--bg); color: var(--muted); }
+.poll-sub { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.poll-lines { margin: 0; padding: 0; list-style: none; font-size: 14px; font-variant-numeric: tabular-nums; }
+.booking { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.booking strong { display: block; font-variant-numeric: tabular-nums; }
+.booking-check { margin-top: 4px; font-size: 13px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 4px 8px; }
+.poll .actions button { min-height: 40px; padding: 6px 12px; font-size: 14px; }
+
+details > summary { cursor: pointer; font-weight: 700; }
+details[open] > summary { margin-bottom: 14px; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+details details > summary, .notice details > summary { font-size: 13px; font-weight: 600; color: var(--muted); }
+details details[open] > summary, .notice details[open] > summary { margin-bottom: 8px; }
+.keys { font-size: 13px; color: var(--muted); }
+.keys code { font-family: inherit; background: var(--bg); border-radius: 4px; padding: 1px 5px; color: var(--ink); white-space: nowrap; }
+
+@media (prefers-reduced-motion: no-preference) {
+  button, .time { transition: background-color .12s, border-color .12s, color .12s; }
+}</style>
+</head>
+<body>
+<main class="wrap wide">
+  <header class="head">
+    <p class="eyebrow">管理ページ</p>
+    <h1>日程調整</h1>
+    <p class="note" id="owner"></p>
+  </header>
+
+  <section class="notice" id="first-run" hidden>
+    <h2>準備ができました(あと少しです)</h2>
+    <label class="field"><span>1. いまこのページを開いているURLを、下に貼り付けてください</span>
+      <div class="copyrow"><input id="first-url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" aria-describedby="first-url-help"><button type="button" id="first-set">決定</button></div>
+      <small id="first-url-help">ブラウザのいちばん上の欄に出ているURLです(最後が /exec)。デプロイのときに表示された「ウェブアプリのURL」と同じものです。</small></label>
+    <p class="error" id="first-error" role="alert" hidden></p>
+    <div class="stack" id="first-go" hidden>
+      <p><strong>2. 下のボタンで管理ページを開き、開いたページをブックマーク(お気に入り)に入れてください。</strong>次からは、そのブックマークから開きます。</p>
+      <a class="button primary" id="open-admin">管理ページを開く</a>
+      <p class="note">管理ページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください。</p>
+      <details id="first-help">
+        <summary>ボタンで開けないとき</summary>
+        <div class="stack">
+          <p class="note">下のURLをコピーして、ブラウザで開いてください。</p>
+          <div class="copyrow"><input id="admin-url" readonly aria-label="管理ページのURL"><button type="button" id="copy-admin">コピー</button></div>
+          <p class="note">それでも開けないときは、いま開いているページのURL(最後が /exec のもの)のすぐうしろに、下の文字を付けて開いてください。</p>
+          <div class="copyrow"><input id="admin-suffix" readonly aria-label="URLのうしろに付ける文字"><button type="button" id="copy-suffix">コピー</button></div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="notice" id="connect" hidden>
+    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>
+    <label class="field"><span>Apps Script でデプロイしたときに表示された「ウェブアプリのURL」</span>
+      <div class="copyrow"><input id="connect-url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" aria-describedby="connect-help"><button type="button" class="primary" id="connect-set">つなぐ</button></div>
+      <small id="connect-help">最後が /exec で終わるURLです。前に使っていた管理ページのURL(…/exec?admin=…)を貼り付けてもかまいません。</small></label>
+    <p class="error" id="connect-error" role="alert" hidden></p>
+  </section>
+
+  <div class="wrap-in" id="app" hidden>
+  <section class="notice" id="keep-note" hidden>
+    <h2>このページをブックマーク(お気に入り)に入れてください</h2>
+    <p>次からは、そのブックマークから開きます。スマホなど、ほかの端末で使うときも、このページのURLをそのまま開きます。</p>
+    <p class="note">このページのURLを知っている人は誰でも管理できます。ほかの人には教えないでください(画面の写真を送るときは、URLの欄が写らないようにしてください)。</p>
+  </section>
+  <section class="notice warn" id="base-warn" hidden>
+    <h2>はじめに、ウェブアプリのURLを貼り付けてください</h2>
+    <p>相手に送るURLを正しく作るために必要です。デプロイのときに表示された「ウェブアプリのURL」(最後が /exec のもの)を貼り付けて「保存」を押してください。保存するまで、新しい日程調整は作れません。</p>
+    <div class="copyrow"><input id="base-url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" aria-label="ウェブアプリのURL"><button type="button" id="base-set">保存</button></div>
+    <p class="error" id="base-error" role="alert" hidden></p>
+  </section>
+
+  <section class="notice warn" id="fatal" hidden><p id="fatal-text"></p></section>
+
+  <section class="card" id="form">
+    <h2>新しく作る</h2>
+    <label class="field"><span>件名</span>
+      <input id="f-title" maxlength="80" value="お打ち合わせ">
+      <small>相手の画面と、カレンダーに入る予定の名前に出ます。</small></label>
+    <div class="two">
+      <label class="field"><span>所要時間</span>
+        <select id="f-duration">
+          <option value="15">15分</option><option value="30">30分</option><option value="45">45分</option>
+          <option value="60" selected>1時間</option><option value="90">1時間30分</option><option value="120">2時間</option>
+        </select></label>
+      <label class="field"><span>場所・方法 <i>(なくてもよい)</i></span>
+        <input id="f-place" maxlength="120" placeholder="例: オンライン(URLは別途お送りします)"></label>
+    </div>
+    <fieldset class="field">
+      <legend>空いている日時</legend>
+      <div id="ranges"></div>
+      <button type="button" class="ghost" id="add-range">+ 日時を足す</button>
+      <small>入れた時間帯の中から、相手が30分きざみ(所要時間が15分のときは15分きざみ)で開始時刻を選びます。Googleカレンダーに予定がある時間は、自動で候補から外れます。</small>
+    </fieldset>
+    <fieldset class="field">
+      <legend>このURLを使う人</legend>
+      <label class="radio"><input type="radio" name="mode" value="single" id="mode-single" checked>1人だけ(日時が決まったら締め切る)</label>
+      <label class="radio"><input type="radio" name="mode" value="multi" id="mode-multi">何人でも(1つの時間に1人ずつ予約できる)</label>
+    </fieldset>
+    <p class="error" id="form-error" role="alert" hidden></p>
+    <button type="button" class="primary" id="create">作成して、文面を出す</button>
+  </section>
+
+  <section class="card result" id="result" hidden>
+    <div>
+      <h2>相手に送る文面</h2>
+      <p class="note">コピーして、メールやLINEに貼り付けます。ここで書き直してからコピーしてもかまいません。</p>
+    </div>
+    <textarea id="message" rows="15" aria-label="相手に送る文面"></textarea>
+    <div class="actions"><button type="button" class="primary" id="copy-message">文面をコピー</button></div>
+    <label class="field"><span>URLだけ使うとき</span>
+      <div class="copyrow"><input id="share-url" readonly><button type="button" id="copy-url">コピー</button></div></label>
+    <p><a id="open-guest" target="_blank" rel="noopener">相手に見える画面を確かめる</a> <span class="note">(はじめて送る前に、一度開いてみてください)</span></p>
+  </section>
+
+  <section class="head" id="list">
+    <h2>作成済みの日程調整</h2>
+    <div id="polls"><p class="note">読み込んでいます…</p></div>
+  </section>
+
+  <details class="card" id="settings">
+    <summary>設定(名前・カレンダー・文面)</summary>
+    <div class="stack">
+    <label class="field"><span>あなたの名前 <i>(会社名を入れてもよい)</i></span>
+      <input id="s-name" maxlength="60" placeholder="例: 株式会社サンプル 山田">
+      <small>文面の最後と、相手の画面のいちばん上に出ます。</small></label>
+    <div class="stack" id="s-cal">
+    <label class="field"><span>予定を入れるカレンダー</span>
+      <select id="s-target"></select></label>
+    <fieldset class="field">
+      <legend>空き時間の確認に使うカレンダー</legend>
+      <div id="s-watch"></div>
+      <small>チェックを入れたカレンダーに予定がある時間は、相手の候補から外れます。予定を入れるカレンダーは、必ず確認します。</small>
+    </fieldset>
+    </div>
+    <p class="note" id="s-cal-off" hidden>カレンダーの一覧を読み込めませんでした。ページを開き直すと、ここでカレンダーを選べます(いまの設定は変わりません)。</p>
+    <label class="field"><span>文面のひな形</span>
+      <textarea id="s-template" rows="14"></textarea>
+      <small class="keys">次の印は、作成のたびに中身へ置き換わります: <code>{件名}</code> <code>{所要時間}</code> <code>{場所}</code> <code>{候補日時}</code> <code>{URL}</code> <code>{名前}</code>。中身が空の印がある行は、行ごと消えます。</small></label>
+    <details id="s-urls">
+      <summary>URLの設定(ふつうは変えません)</summary>
+      <div class="stack">
+        <label class="field"><span>ウェブアプリのURL</span>
+          <input id="s-base" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec">
+          <small>デプロイのときに表示されたURL(最後が /exec)です。デプロイし直してURLが変わったときに、貼り付け直します。</small></label>
+        <label class="field"><span>相手用ページのURL</span>
+          <input id="s-guest" inputmode="url" placeholder="(空のとき: Google のページを使います)">
+          <small>相手に送るURLの置き場所です。Google の外に置いたページなので、相手が Google に複数ログインしていても開けます。空にすると Google のページを使いますが、相手によっては開けないことがあります。</small></label>
+        <div class="field" id="s-rotate-box" hidden><span>管理ページのURL</span>
+          <div><button type="button" id="s-rotate">管理ページのURLを作り直す</button></div>
+          <small>管理ページのURLをほかの人に知られてしまったときに使います。いまのURL(ブックマーク)は使えなくなり、新しいURLに変わります。日程調整や設定は残ります。</small></div>
+      </div>
+    </details>
+    <div class="actions">
+      <button type="button" class="primary" id="s-save">設定を保存</button>
+      <button type="button" id="s-reset">文面をはじめの形に戻す</button>
+    </div>
+    <p class="note" id="s-status" role="status"></p>
+    </div>
+  </details>
+  </div>
+</main>
+<script>var BOOT = (function () {
+  var q = new URLSearchParams(location.search);
+  var h = new URLSearchParams(location.hash.slice(1));
+  var d = h.get('d') || q.get('d') || '', k = h.get('k') || '';
+  if (!/^[A-Za-z0-9_-]{4,200}$/.test(d)) d = '';
+  if (!/^[0-9a-f]{64}$/.test(k)) k = '';
+  return { page: 'admin', site: true, firstRun: false, d: d, key: d ? k : '', api: d ? 'https://script.google.com/macros/s/' + d + '/exec' : '' };
+})();</script>
+<script>// 2つの画面(管理ページ・相手用ページ)で共通に使う部品。
+var $ = function (id) { return document.getElementById(id); };
+
+/**
+ * Google の外に置いたページから、Google 側を呼ぶ(BOOT.api がウェブアプリのURL)。
+ * ログインの情報(Cookie)は送らない。開いた人が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。
+ * 送り方は、ブラウザが事前の確認をしない形(GET か、text/plain の POST)にする。Google 側は事前の確認に答えないため。
+ */
+function callHttp(name, arg, action, payload) {
+  var url = BOOT.api;
+  var opt = { credentials: 'omit', cache: 'no-store', redirect: 'follow' };
+  var send = null;
+  if (name === 'apiGuestLoad') url += '?api=load&id=' + encodeURIComponent(arg);
+  else if (name === 'apiGuestBook') send = { api: 'book', req: arg };
+  else if (name === 'apiClaim') send = { api: 'claim' }; // 管理用の鍵を受け取る(まだ誰も受け取っていないときだけ)
+  else if (name === 'apiAdmin') send = { api: 'admin', key: arg, action: action, payload: payload, seen: true };
+  else return Promise.reject(new Error('unknown api: ' + name));
+  if (send) {
+    opt.method = 'POST';
+    opt.headers = { 'Content-Type': 'text/plain;charset=utf-8' };
+    opt.body = JSON.stringify(send);
+  }
+  var timer = null;
+  if (typeof AbortController === 'function') { // 返事が来ないまま待ち続けないように
+    var stop = new AbortController();
+    opt.signal = stop.signal;
+    timer = setTimeout(function () { stop.abort(); }, 45000);
+  }
+  var done = function () { clearTimeout(timer); };
+  return fetch(url, opt).then(function (res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }).then(function (v) { done(); return v; }, function (e) { done(); throw e; });
+}
+
+/** Google 側の関数を呼ぶ。結果は Promise で受け取る。 */
+function call(name, a, b, c) {
+  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a, b, c);
+  var count = arguments.length - 1;
+  return new Promise(function (resolve, reject) {
+    var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+    if (count <= 0) run[name]();
+    else if (count === 1) run[name](a);
+    else if (count === 2) run[name](a, b);
+    else run[name](a, b, c);
+  });
+}
+
+/** 要素を作る。文字は必ず textContent で入れる(相手が入力した文字がプログラムとして動かないように)。 */
+function el(tag, props, kids) {
+  var node = document.createElement(tag);
+  Object.keys(props || {}).forEach(function (k) {
+    if (k === 'text') node.textContent = props[k];
+    else if (k === 'class') node.className = props[k];
+    else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), props[k]);
+    else node.setAttribute(k, props[k]);
+  });
+  (kids || []).forEach(function (kid) { if (kid) node.appendChild(kid); });
+  return node;
+}
+
+/** 文字をコピーして、押したボタンに「コピーしました」と少しのあいだ出す。 */
+function copyText(text, button) {
+  var label = button.dataset.label || (button.dataset.label = button.textContent);
+  var done = function (ok) {
+    button.textContent = ok ? 'コピーしました' : 'コピーできませんでした';
+    clearTimeout(button._timer);
+    button._timer = setTimeout(function () { button.textContent = label; }, 1800);
+  };
+  // まず昔ながらの方法(Google の画面の中では、新しい方法が止められていることがあるため)
+  var box = el('textarea', { readonly: '', 'aria-hidden': 'true', style: 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0' });
+  box.value = text;
+  document.body.appendChild(box);
+  box.select();
+  box.setSelectionRange(0, text.length);
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  document.body.removeChild(box);
+  if (ok) { done(true); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+  } else done(false);
+}</script>
+<script>
+(function () {
+  var KEY = BOOT.key;
+  var SITE = !!BOOT.site; // Google の外に置いた管理ページ
+  var today = '';
+  var defaultTemplate = '';
+  var polls = [];
+  var dayCache = {}; // 日付 → その日の予定の文
+  var calendars = null; // [{id, name, owned}]。一覧を読めなかったときは null(カレンダーの設定は出さず、送りもしない)
+  var saved = { target: '', watch: [] }; // 保存されているカレンダーの設定(変えたときだけ送るために覚えておく)
+  var STATUS = { open: '受付中', booked: '確定', expired: '終了' };
+
+  /** 使えないことを知らせて、作成の欄などを片づける。 */
+  function fatal(text) {
+    $('fatal-text').textContent = text;
+    $('fatal').hidden = false;
+    $('app').hidden = false;
+    ['form', 'result', 'list', 'settings', 'keep-note', 'base-warn', 'connect'].forEach(function (id) { $(id).hidden = true; });
+  }
+  function admin(action, payload) {
+    return call('apiAdmin', KEY, action, payload || {}).then(function (r) {
+      if (r && r.reason === 'forbidden') {
+        if (SITE) forget(); // 使えなくなった鍵は、覚えたままにしない
+        // 外のページを開いた直後だけは、鍵の受け取り直しを試す(start の中)。それ以外は、使えないことを知らせる
+        if (!(SITE && action === 'init' && !started && !retried)) fatal(SITE ? CLAIMED : 'このURLでは管理ページを使えません。控えておいた管理ページのURLで開き直してください。');
+      }
+      return r || { ok: false, error: 'うまくいきませんでした。' };
+    });
+  }
+
+  // ---------- Google の外に置いた管理ページ(BOOT.site)のときの、鍵のやりとり ----------
+  // 鍵は「このブラウザの保存場所」と「URLの # のうしろ」に置く(# のうしろは、ページを置いているサーバーへ送られない)。
+  var STORE = 'schedule-admin';
+  function remembered() {
+    try {
+      var v = JSON.parse(localStorage.getItem(STORE) || 'null');
+      return v && /^[A-Za-z0-9_-]{4,200}$/.test(v.d) && /^[0-9a-f]{64}$/.test(v.k) ? v : null;
+    } catch (e) { return null; }
+  }
+  function remember() {
+    try { localStorage.setItem(STORE, JSON.stringify({ d: BOOT.d, k: KEY })); } catch (e) { /* 保存できないブラウザでは、URLだけが頼り */ }
+    try { history.replaceState(null, '', location.pathname + '#d=' + BOOT.d + '&k=' + KEY); } catch (e) { location.hash = 'd=' + BOOT.d + '&k=' + KEY; }
+  }
+  function forget() {
+    try { var v = remembered(); if (v && v.k === KEY) localStorage.removeItem(STORE); } catch (e) { /* 何もしない */ }
+  }
+  function useDeploy(d) { BOOT.d = d; BOOT.api = 'https://script.google.com/macros/s/' + d + '/exec'; }
+  /** 貼り付けられたURLから「デプロイの番号」と(あれば)鍵を取り出す。 */
+  function parsePasted(input) {
+    var raw = String(input || '').trim();
+    var key = (/[?&#]admin=([0-9a-f]{64})(?:[&#]|$)/.exec(raw) || /[#&]k=([0-9a-f]{64})(?:&|$)/.exec(raw) || [])[1] || '';
+    var dHash = (/[?#&]d=([A-Za-z0-9_-]{4,200})(?:[&#]|$)/.exec(raw) || [])[1] || ''; // この管理ページのURLを貼ったとき
+    var plain = raw.split(/[?#]/)[0];
+    var m = /^https:\/\/script\.google\.com\/(?:[A-Za-z0-9.\/-]*\/)?s\/([A-Za-z0-9_-]{4,200})\/exec$/.exec(plain);
+    var d = m ? m[1] : (/^AKfycb[A-Za-z0-9_-]{20,194}$/.test(plain) ? plain : dHash);
+    return d ? { d: d, k: key } : null;
+  }
+  var CANNOT_REACH = 'Google と通信できませんでした。電波のよいところで、ページを開き直してください。何度やっても同じときは、Apps Script の「デプロイ」→「デプロイを管理」で、鉛筆のボタンから「バージョン」を「新バージョン」にしてデプロイし直したか、アクセスできるユーザーが「全員」になっているかを確かめてください。';
+  var OLD_CODE = 'Google 側のプログラムが、まだ前の版のままです。Apps Script で「デプロイ」→「デプロイを管理」→ 鉛筆のボタン →「バージョン」を「新バージョン」にして「デプロイ」を押してから、このページを開き直してください。';
+  var CLAIMED = 'この日程調整の管理ページは、すでに別のURLで使われています。ブックマークしておいた管理ページを開いてください。見つからないときは、Apps Script の画面で、上の欄から「showAdminUrl」を選んで「実行」を押すと、管理ページのURLが「実行ログ」に出ます。';
+  /** まだ誰も鍵を受け取っていなければ、受け取る。 */
+  function claim() {
+    return call('apiClaim').then(function (r) {
+      if (r && r.ok && /^[0-9a-f]{64}$/.test(r.key)) { KEY = r.key; remember(); return true; }
+      fatal(r && r.reason === 'claimed' ? CLAIMED : OLD_CODE);
+      return false;
+    }, function () { fatal(CANNOT_REACH); return false; });
+  }
+
+  function offline() { return { ok: false, error: '通信に失敗しました。電波のよいところで、もう一度お試しください。' }; }
+  function formError(text) { $('form-error').textContent = text || ''; $('form-error').hidden = !text; }
+
+  // ---------- 空いている日時の行 ----------
+  function pad(n) { return n < 10 ? '0' + n : String(n); }
+  function addDays(date, n) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!m) return today;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + n));
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+  }
+  function timeSelect(cls, value, label) {
+    var select = el('select', { class: cls, 'aria-label': label });
+    for (var h = 6; h <= 23; h++) {
+      ['00', '30'].forEach(function (mi) {
+        var v = pad(h) + ':' + mi;
+        var opt = el('option', { value: v, text: h + ':' + mi });
+        if (v === value) opt.selected = true;
+        select.appendChild(opt);
+      });
+    }
+    return select;
+  }
+  function showDayEvents(row) {
+    var date = row.querySelector('.r-date').value;
+    var box = row.querySelector('.r-events');
+    if (!date) { box.textContent = '日付を選ぶと、その日のカレンダーの予定がここに出ます。'; return; }
+    if (dayCache[date] !== undefined) { box.textContent = dayCache[date]; return; }
+    box.textContent = 'カレンダーを確かめています…';
+    admin('dayEvents', { date: date }).then(function (r) {
+      if (!r.ok) { box.textContent = 'カレンダーの予定を読み込めませんでした。'; return; }
+      dayCache[date] = r.events.length
+        ? 'この日の予定: ' + r.events.map(function (e) { return e.time + ' ' + e.title; }).join(' / ')
+        : 'この日は、カレンダーに予定がありません。';
+      if (row.querySelector('.r-date').value === date) box.textContent = dayCache[date];
+    }, function () { box.textContent = 'カレンダーの予定を読み込めませんでした。'; });
+  }
+  function addRow() {
+    var rows = $('ranges').querySelectorAll('.range-row');
+    var last = rows[rows.length - 1];
+    var date = last ? addDays(last.querySelector('.r-date').value || today, 1) : addDays(today, 1);
+    var from = last ? last.querySelector('.r-from').value : '10:00';
+    var to = last ? last.querySelector('.r-to').value : '18:00';
+    var row = el('div', { class: 'range-row' }, [
+      el('input', { type: 'date', class: 'r-date', value: date, min: today, 'aria-label': '日付' }),
+      timeSelect('r-from', from, '始まりの時刻'),
+      el('span', { class: 'tilde', text: '〜' }),
+      timeSelect('r-to', to, '終わりの時刻'),
+      el('button', { type: 'button', class: 'r-del', 'aria-label': 'この行を消す', text: '×', onclick: function () {
+        if ($('ranges').querySelectorAll('.range-row').length > 1) row.remove();
+      } }),
+      el('p', { class: 'r-events' }),
+    ]);
+    row.querySelector('.r-date').addEventListener('change', function () { showDayEvents(row); });
+    $('ranges').appendChild(row);
+    showDayEvents(row);
+  }
+
+  // ---------- 文面の表示 ----------
+  function showResult(poll, message) {
+    $('message').value = message;
+    $('share-url').value = poll.url;
+    $('open-guest').setAttribute('href', poll.url);
+    $('result').hidden = false;
+    // 文面がすべて見えるように、入力欄の高さを中身に合わせる
+    $('message').style.height = 'auto';
+    $('message').style.height = ($('message').scrollHeight + 4) + 'px';
+    $('result').scrollIntoView({ block: 'start' });
+  }
+
+  // ---------- 作成済みの一覧 ----------
+  function renderPolls() {
+    var box = $('polls');
+    box.textContent = '';
+    if (!polls.length) { box.appendChild(el('p', { class: 'note', text: 'まだありません。上の「新しく作る」から始めます。' })); return; }
+    polls.forEach(function (poll) {
+      var sub = [poll.duration, poll.place, poll.mode === 'multi' ? '何人でも' : '1人だけ'].filter(Boolean).join(' ・ ');
+      var card = el('article', { class: 'card poll' }, [
+        el('div', { class: 'poll-head' }, [
+          el('h3', { class: 'poll-title', text: poll.title }),
+          el('span', { class: 'pill ' + poll.status, text: STATUS[poll.status] || poll.status }),
+        ]),
+        el('p', { class: 'poll-sub', text: sub }),
+        el('ul', { class: 'poll-lines' }, poll.lines.map(function (line) { return el('li', { text: line }); })),
+      ]);
+      poll.bookings.forEach(function (b) {
+        var who = (b.company ? b.company + ' ' : '') + b.name + ' 様';
+        var rest = [who, b.email, b.memo].filter(Boolean).join('\n');
+        var box = el('div', { class: 'booking' }, [el('strong', { text: '確定 ' + b.when }), document.createTextNode(rest)]);
+        if (b.check) box.appendChild(el('p', { class: 'booking-check', text: 'カレンダーに予定が入っているか、念のため確かめてください。' }));
+        card.appendChild(box);
+      });
+      var del = el('button', { type: 'button', class: 'poll-delete danger', text: '削除' });
+      del.addEventListener('click', function () {
+        if (!del.classList.contains('armed')) {
+          del.classList.add('armed');
+          del.textContent = 'もう一度押すと削除';
+          setTimeout(function () { del.classList.remove('armed'); del.textContent = '削除'; }, 4000);
+          return;
+        }
+        del.disabled = true;
+        admin('delete', { id: poll.id }).catch(offline).then(function (r) {
+          if (!r.ok) { del.disabled = false; del.classList.remove('armed'); del.textContent = '削除できませんでした'; return; }
+          polls = polls.filter(function (p) { return p.id !== poll.id; });
+          renderPolls();
+        });
+      });
+      var msg = el('button', { type: 'button', class: 'poll-message', text: '文面を出す' });
+      msg.addEventListener('click', function () {
+        msg.disabled = true;
+        admin('message', { id: poll.id }).catch(offline).then(function (r) {
+          msg.disabled = false;
+          if (r.ok) showResult(poll, r.message);
+          else msg.textContent = '出せませんでした';
+        });
+      });
+      var copy = el('button', { type: 'button', class: 'poll-copy', text: 'URLをコピー' });
+      copy.addEventListener('click', function () { copyText(poll.url, copy); });
+      card.appendChild(el('div', { class: 'actions' }, [msg, copy, del]));
+      box.appendChild(card);
+    });
+  }
+
+  // ---------- 作成 ----------
+  $('add-range').addEventListener('click', addRow);
+  $('create').addEventListener('click', function () {
+    var ranges = [];
+    var missing = false;
+    Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), function (row) {
+      var d = row.querySelector('.r-date').value;
+      if (!d) missing = true;
+      ranges.push({ d: d, f: row.querySelector('.r-from').value, t: row.querySelector('.r-to').value });
+    });
+    if (missing) { formError('日付が入っていない行があります。日付を選ぶか、その行を消してください。'); return; }
+    var button = $('create');
+    button.disabled = true; button.textContent = '作成しています…'; formError('');
+    admin('create', {
+      title: $('f-title').value, duration: Number($('f-duration').value), place: $('f-place').value,
+      mode: $('mode-multi').checked ? 'multi' : 'single', ranges: ranges,
+    }).catch(offline).then(function (r) {
+      button.disabled = false; button.textContent = '作成して、文面を出す';
+      if (!r.ok) { formError(r.error || 'うまくいきませんでした。'); return; }
+      polls.unshift(r.poll);
+      renderPolls();
+      showResult(r.poll, r.message);
+    });
+  });
+  $('copy-message').addEventListener('click', function () { copyText($('message').value, $('copy-message')); });
+  $('copy-url').addEventListener('click', function () { copyText($('share-url').value, $('copy-url')); });
+  $('copy-admin').addEventListener('click', function () { copyText($('admin-url').value, $('copy-admin')); });
+  $('copy-suffix').addEventListener('click', function () { copyText($('admin-suffix').value, $('copy-suffix')); });
+
+  // ---------- 設定 ----------
+  function watchBoxes() { return Array.prototype.slice.call($('s-watch').querySelectorAll('input')); }
+  function checkedWatch() { return watchBoxes().filter(function (b) { return b.checked; }).map(function (b) { return b.value; }); }
+  /** 予定を入れるカレンダーは、必ず確認の対象にする(チェックを外せないようにする)。 */
+  function lockTarget() {
+    watchBoxes().forEach(function (b) {
+      var isTarget = b.value === $('s-target').value;
+      if (isTarget) b.checked = true;
+      else if (b.disabled) b.checked = saved.watch.indexOf(b.value) >= 0; // 入れる先から外れたら、保存されている状態に戻す
+      b.disabled = isTarget;
+    });
+  }
+  function fillSettings(s, list) {
+    calendars = list || null;
+    $('s-name').value = s.displayName;
+    $('s-template').value = s.template || defaultTemplate;
+    $('s-base').value = s.baseUrl;
+    $('s-guest').value = s.guestPage;
+    saved = { target: s.target, watch: s.watch.slice() };
+    $('s-target').textContent = '';
+    $('s-watch').textContent = '';
+    $('s-cal').hidden = !calendars;
+    $('s-cal-off').hidden = !!calendars;
+    if (!calendars) { $('owner').textContent = ''; return; }
+    calendars.forEach(function (c) {
+      if (c.owned) {
+        var opt = el('option', { value: c.id, text: c.name });
+        if (c.id === s.target) opt.selected = true;
+        $('s-target').appendChild(opt);
+      }
+      var box = el('input', { type: 'checkbox', value: c.id });
+      box.checked = s.watch.indexOf(c.id) >= 0;
+      $('s-watch').appendChild(el('label', { class: 'radio' }, [box, document.createTextNode(c.name)]));
+    });
+    lockTarget();
+    var target = calendars.filter(function (c) { return c.id === s.target; })[0];
+    $('owner').textContent = target ? '予定は「' + target.name + '」のGoogleカレンダーに入ります。' : '';
+  }
+  function sameSet(a, b) { return a.length === b.length && a.every(function (x) { return b.indexOf(x) >= 0; }); }
+  $('s-target').addEventListener('change', lockTarget);
+  /** ウェブアプリのURLをまだ覚えていないあいだは、注意を出し、作成を止める(Google が返すURLは実際と違うことがあるため)。 */
+  function checkBase(s) {
+    $('base-warn').hidden = !!s.baseUrl;
+    $('create').disabled = !s.baseUrl;
+  }
+  /** 貼り付けられたウェブアプリのURLを保存する。うまくいけば、整えたURLを渡して then を呼ぶ。 */
+  function setBase(input, button, errorBox, then) {
+    var label = button.textContent;
+    button.disabled = true; button.textContent = '確かめています…';
+    errorBox.hidden = true;
+    admin('setBase', { url: input.value }).catch(offline).then(function (r) {
+      button.disabled = false; button.textContent = label;
+      if (!r.ok) { errorBox.textContent = r.error || 'うまくいきませんでした。'; errorBox.hidden = false; return; }
+      input.value = r.base;
+      then(r.base);
+    });
+  }
+  $('base-set').addEventListener('click', function () {
+    setBase($('base-url'), $('base-set'), $('base-error'), function (base) {
+      $('s-base').value = base;
+      checkBase({ baseUrl: base });
+      admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {}); // 一覧のURLを出し直す
+    });
+  });
+  $('s-reset').addEventListener('click', function () { $('s-template').value = defaultTemplate; $('s-status').textContent = 'はじめの文面に戻しました。「設定を保存」を押すと反映されます。'; });
+  $('s-save').addEventListener('click', function () {
+    var template = $('s-template').value.replace(/\r\n?/g, '\n').trim();
+    $('s-save').disabled = true; $('s-status').textContent = '保存しています…';
+    var payload = { displayName: $('s-name').value, template: template === defaultTemplate ? '' : template, baseUrl: $('s-base').value, guestPage: $('s-guest').value };
+    // カレンダーは、変えたときだけ送る(変えていなければ「自分のカレンダーすべて」のまま。あとで作ったカレンダーも対象になる)
+    if (calendars) {
+      var watchNow = checkedWatch();
+      var savedWatch = saved.watch.indexOf(saved.target) >= 0 ? saved.watch : saved.watch.concat([saved.target]);
+      if ($('s-target').value && $('s-target').value !== saved.target) payload.target = $('s-target').value;
+      if (!sameSet(watchNow, savedWatch) || payload.target) payload.watch = watchNow;
+    }
+    admin('saveSettings', payload)
+      .catch(offline).then(function (r) {
+        $('s-save').disabled = false;
+        if (!r.ok) { $('s-status').textContent = r.error || '保存できませんでした。'; return; }
+        fillSettings(r.settings, r.calendars);
+        checkBase(r.settings);
+        $('s-status').textContent = '保存しました。';
+        dayCache = {}; // 確認するカレンダーが変わったかもしれないので、その日の予定を読み直す
+        Array.prototype.forEach.call($('ranges').querySelectorAll('.range-row'), showDayEvents);
+        admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {});
+      });
+  });
+
+  // ---------- はじめに読み込む ----------
+  if (BOOT.firstRun) {
+    // 初回は、ウェブアプリのURLを貼り付けてもらい、鍵つきのURLへ移ってもらうだけ(ブックマークするのは鍵つきのURL)。
+    // URLを Google に聞かずに貼り付けてもらうのは、Google が返すURLが実際と違うことがあるため。
+    var showGo = function (base) {
+      var adminUrl = base + '?admin=' + KEY;
+      $('admin-url').value = adminUrl;
+      $('admin-suffix').value = '?admin=' + KEY;
+      $('open-admin').setAttribute('href', adminUrl);
+      $('first-go').hidden = false;
+    };
+    $('first-set').addEventListener('click', function () {
+      $('first-go').hidden = true;
+      setBase($('first-url'), $('first-set'), $('first-error'), showGo);
+    });
+    $('first-url').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('first-set').click(); });
+    if (BOOT.baseSet) { $('first-url').value = BOOT.base; showGo(BOOT.base); } // 前に貼り付けたところまで済んでいれば、続きから
+    $('first-run').hidden = false;
+    return;
+  }
+  var started = false; // 一度でも画面に出せたか
+  var retried = false; // 鍵の受け取り直しを試したか
+  function show(r) {
+    today = r.today;
+    defaultTemplate = r.defaultTemplate;
+    polls = r.polls;
+    fillSettings(r.settings, r.calendars);
+    checkBase(r.settings);
+    renderPolls();
+    if (!started) addRow();
+    started = true;
+  }
+  function start() {
+    $('app').hidden = false;
+    return admin('init').then(function (r) {
+      if (!r.ok && SITE && r.reason === 'forbidden' && !started && !retried) {
+        // 持っている鍵が使えない。鍵が捨てられたあとで、まだ誰も受け取っていなければ、受け取り直す
+        retried = true; KEY = '';
+        return claim().then(function (ok) { if (ok) { $('keep-note').hidden = false; return start(); } });
+      }
+      if (!r.ok) { if ($('fatal').hidden) { if (SITE) fatal(r.reason === 'invalid' ? OLD_CODE : CANNOT_REACH); else $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; } return; }
+      // 外のページでは、いま通信している相手(ウェブアプリのURL)を、相手に送るURLの土台として覚えさせる
+      if (SITE && r.settings.baseUrl !== BOOT.api) {
+        return admin('setBase', { url: BOOT.api }).then(function (set) {
+          if (set.ok) r.settings.baseUrl = set.base;
+          show(r);
+          if (set.ok) admin('init').then(function (again) { if (again.ok) { polls = again.polls; renderPolls(); } }, function () {}); // 一覧のURLを新しい土台で出し直す
+        });
+      }
+      show(r);
+    }, function () { if (SITE) fatal(CANNOT_REACH); else $('polls').textContent = '読み込めませんでした。ページを開き直してください。'; });
+  }
+  if (!SITE) { start(); return; }
+
+  // ---------- Google の外に置いた管理ページ ----------
+  $('s-rotate-box').hidden = false;
+  $('s-rotate').addEventListener('click', function () {
+    var button = $('s-rotate');
+    if (!button.dataset.armed) { // 押しまちがいで変わらないように、2回押してもらう
+      button.dataset.armed = '1'; button.textContent = 'もう一度押すと作り直します';
+      setTimeout(function () { delete button.dataset.armed; button.textContent = '管理ページのURLを作り直す'; }, 5000);
+      return;
+    }
+    delete button.dataset.armed; button.textContent = '管理ページのURLを作り直す'; button.disabled = true;
+    $('s-status').textContent = '作り直しています…';
+    admin('release').catch(offline).then(function (r) {
+      if (!r.ok) { button.disabled = false; $('s-status').textContent = r.error || '作り直せませんでした。'; return; }
+      forget();
+      claim().then(function (ok) {
+        button.disabled = false;
+        if (ok) { $('s-status').textContent = '管理ページのURLを作り直しました。このページをブックマークに入れ直してください(前のURLは、もう使えません)。'; $('keep-note').hidden = false; }
+      });
+    });
+  });
+  function begin() {
+    $('connect').hidden = true;
+    if (KEY) { remember(); return start(); }
+    return claim().then(function (ok) { if (ok) { $('keep-note').hidden = false; return start(); } });
+  }
+  var kept = remembered();
+  if (!BOOT.d && kept) { useDeploy(kept.d); KEY = kept.k; }
+  else if (BOOT.d && !KEY && kept && kept.d === BOOT.d) KEY = kept.k;
+  if (BOOT.d) { begin(); return; }
+  var connect = function () {
+    var got = parsePasted($('connect-url').value);
+    $('connect-error').hidden = !!got;
+    if (!got) { $('connect-error').textContent = '最後が /exec で終わるURLを貼り付けてください(Apps Script でデプロイしたときに表示された「ウェブアプリのURL」です)。'; return; }
+    useDeploy(got.d);
+    KEY = got.k || ((kept && kept.d === got.d) ? kept.k : '');
+    begin();
+  };
+  $('connect-set').addEventListener('click', connect);
+  $('connect-url').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
+  $('connect').hidden = false;
+})();
+</script>
+</body>
+</html>

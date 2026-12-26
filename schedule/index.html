@@ -190,20 +190,22 @@ var $ = function (id) { return document.getElementById(id); };
 
 /**
  * Google の外に置いたページから、Google 側を呼ぶ(BOOT.api がウェブアプリのURL)。
- * ログインの情報(Cookie)は送らない。相手が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。
+ * ログインの情報(Cookie)は送らない。開いた人が Google に複数ログインしていても、ログインしていなくても、同じように動かすため。
  * 送り方は、ブラウザが事前の確認をしない形(GET か、text/plain の POST)にする。Google 側は事前の確認に答えないため。
  */
-function callHttp(name, arg) {
+function callHttp(name, arg, action, payload) {
   var url = BOOT.api;
   var opt = { credentials: 'omit', cache: 'no-store', redirect: 'follow' };
-  if (name === 'apiGuestLoad') {
-    url += '?api=load&id=' + encodeURIComponent(arg);
-  } else if (name === 'apiGuestBook') {
+  var send = null;
+  if (name === 'apiGuestLoad') url += '?api=load&id=' + encodeURIComponent(arg);
+  else if (name === 'apiGuestBook') send = { api: 'book', req: arg };
+  else if (name === 'apiClaim') send = { api: 'claim' }; // 管理用の鍵を受け取る(まだ誰も受け取っていないときだけ)
+  else if (name === 'apiAdmin') send = { api: 'admin', key: arg, action: action, payload: payload, seen: true };
+  else return Promise.reject(new Error('unknown api: ' + name));
+  if (send) {
     opt.method = 'POST';
     opt.headers = { 'Content-Type': 'text/plain;charset=utf-8' };
-    opt.body = JSON.stringify({ api: 'book', req: arg });
-  } else {
-    return Promise.reject(new Error('unknown api: ' + name));
+    opt.body = JSON.stringify(send);
   }
   var timer = null;
   if (typeof AbortController === 'function') { // 返事が来ないまま待ち続けないように
@@ -220,7 +222,7 @@ function callHttp(name, arg) {
 
 /** Google 側の関数を呼ぶ。結果は Promise で受け取る。 */
 function call(name, a, b, c) {
-  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a);
+  if (typeof BOOT === 'object' && BOOT && BOOT.api) return callHttp(name, a, b, c);
   var count = arguments.length - 1;
   return new Promise(function (resolve, reject) {
     var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);

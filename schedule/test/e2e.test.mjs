@@ -511,3 +511,153 @@ test('管理ページ: 設定に相手用ページのURLが出る。空にして
   await admin.locator('#s-urls > summary').click();
   assert.equal(await admin.locator('#s-guest').inputValue(), '');
 });
+
+// ---------- 管理ページ(Google の外に置いたページ) ----------
+// 持ち主が Google に複数ログインしていると、Google のページ(…/exec)は開けないことがある。
+// そこで管理ページも Google の外に置き、Google へは「ログインなしの通信」だけをする。Google のページは一度も開かない。
+const ADMIN_SITE = () => google.siteUrl + 'admin.html';
+const HASH_RE = new RegExp('#d=' + DEPLOY + '&k=[0-9a-f]{64}$');
+
+test('管理ページ(Googleの外): ウェブアプリのURLを貼り付けるだけで使い始められる。次からは同じページを開くだけ。Google へはログインの情報を送らない', async () => {
+  const page = await open(ADMIN_SITE(), { width: 1100, height: 900 });
+  await page.locator('#connect').waitFor({ state: 'visible' });
+  assert.equal(await page.title(), '日程調整(管理ページ)');
+  assert.equal(await page.locator('#create').isVisible(), false);
+  assert.deepEqual(google.log, []); // 貼り付けてもらうまで、Google へは何も送らない
+
+  await page.locator('#connect-url').fill('https://example.com/exec'); // 違うURLを貼った
+  await page.locator('#connect-set').click();
+  await page.locator('#connect-error').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#connect-error').textContent()).includes('/exec'));
+  assert.deepEqual(google.log, []);
+
+  await page.locator('#connect-url').fill(EXEC.replace('/macros/', '/macros/u/1/') + '?x=1'); // 複数ログインのときのURLでもよい
+  await page.locator('#connect-set').click();
+  await page.locator('.range-row').first().waitFor();
+  assert.equal(await page.locator('#connect').isVisible(), false);
+  assert.equal(await page.locator('#base-warn').isVisible(), false); // ウェブアプリのURLは、ページが自分で覚えさせる
+  assert.equal(await page.locator('#keep-note').isVisible(), true); // 「ブックマークしてください」
+  assert.match(page.url(), HASH_RE);
+  assert.ok(page.url().startsWith(ADMIN_SITE() + '#'), page.url());
+
+  const shareUrl = await createPoll(page);
+  assert.ok(shareUrl.startsWith(google.siteUrl + '?d=' + DEPLOY + '&id='), shareUrl);
+
+  // Google あての通信は、すべて「ログインの情報なし・事前の確認が起きない形」。Google のページそのものは開いていない
+  const calls = apiCalls();
+  assert.ok(calls.length >= 3, String(calls.length));
+  assert.deepEqual([...new Set(calls.map((c) => c.method))], ['POST']);
+  assert.ok(calls.every((c) => /^text\/plain/.test(c.contentType)));
+  assert.deepEqual(google.log.filter((c) => c.cookie).map((c) => c.host + ' ' + c.method), []);
+
+  const bookmark = page.url();
+  await page.reload(); // ブックマークから開き直したつもり
+  await page.locator('.poll').first().waitFor();
+  assert.equal(await page.locator('#keep-note').isVisible(), false);
+  await page.goto(ADMIN_SITE()); // 鍵の付いていないURLでも、同じブラウザなら覚えている
+  await page.locator('.poll').first().waitFor();
+  assert.match(page.url(), HASH_RE);
+
+  const other = await open(bookmark); // ブックマークのURLなら、ほかのブラウザ(スマホなど)でも開ける
+  await other.locator('.poll').first().waitFor();
+  const stranger = await open(ADMIN_SITE() + '?d=' + DEPLOY); // 鍵を知らない人は、もう入れない
+  await stranger.locator('#fatal').waitFor({ state: 'visible' });
+  assert.ok((await stranger.locator('#fatal-text').textContent()).includes('ブックマーク'));
+  assert.equal(await stranger.locator('#create').isVisible(), false);
+  assert.equal(stranger.url().includes('k='), false);
+});
+
+test('管理ページ(Googleの外): 番号つきのURL(?d=…)で開けば、貼り付けもいらない。作った日程調整は相手用ページで予約でき、確定と出る', async () => {
+  const page = await open(ADMIN_SITE() + '?d=' + DEPLOY, { width: 1100, height: 900 });
+  await page.locator('.range-row').first().waitFor();
+  assert.equal(await page.locator('#connect').isVisible(), false);
+  assert.match(page.url(), HASH_RE);
+  assert.equal(page.url().includes('?'), false); // 鍵つきの形にまとめ直す
+  const shareUrl = await createPoll(page);
+  const guest = await open(shareUrl);
+  await guest.locator('.time').first().click();
+  await guest.locator('#g-name').fill('山田 太郎');
+  await guest.locator('#g-submit').click();
+  await guest.locator('#done').waitFor({ state: 'visible' });
+  assert.equal(srv.app.created().length, 1);
+  await page.reload();
+  await page.locator('.poll', { hasText: '確定' }).waitFor();
+});
+
+test('管理ページ(Googleの外): Google と通信できないときは知らせる。直ったあとに開き直せば使える', async () => {
+  google.setDown(true);
+  const page = await open(ADMIN_SITE() + '?d=' + DEPLOY);
+  await page.locator('#fatal').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#fatal-text').textContent()).includes('通信できません'));
+  assert.equal(await page.locator('#create').isVisible(), false);
+  google.setDown(false);
+  await page.reload();
+  await page.locator('.range-row').first().waitFor();
+  errors.length = 0; // 通信を止めたぶんのエラーは、ブラウザの記録に出てよい
+});
+
+test('管理ページ(Googleの外): 「管理ページのURLを作り直す」と、前のURLでは開けなくなる。日程調整は残る', async () => {
+  const page = await open(ADMIN_SITE() + '?d=' + DEPLOY, { width: 1100, height: 900 });
+  await page.locator('.range-row').first().waitFor();
+  await createPoll(page);
+  const oldUrl = page.url();
+  await page.locator('#settings > summary').click();
+  await page.locator('#s-urls > summary').click();
+  await page.locator('#s-rotate').click();
+  assert.equal(page.url(), oldUrl); // 1回押しただけでは変えない
+  await page.locator('#s-rotate').click();
+  await page.locator('#s-status', { hasText: '作り直しました' }).waitFor();
+  assert.match(page.url(), HASH_RE);
+  assert.notEqual(page.url(), oldUrl);
+  await page.reload();
+  await page.locator('.poll').first().waitFor(); // 新しいURLで、前に作ったものが見える
+  const old = await open(oldUrl);
+  await old.locator('#fatal').waitFor({ state: 'visible' });
+  assert.equal(await old.locator('#create').isVisible(), false);
+});
+
+test('管理ページ(Googleの外): 鍵が捨てられたあと、まだ誰も受け取っていなければ、前のURLで開いた人が受け取り直せる', async () => {
+  const page = await open(ADMIN_SITE() + '?d=' + DEPLOY, { width: 1100, height: 900 });
+  await page.locator('.range-row').first().waitFor();
+  await createPoll(page);
+  const oldUrl = page.url();
+  const oldKey = oldUrl.slice(-64);
+  assert.equal(srv.app.run('apiAdmin', oldKey, 'release').ok, true); // 作り直しの途中で通信が切れた、などで「誰も鍵を持っていない」状態
+  await page.reload();
+  await page.locator('.poll').first().waitFor();
+  assert.match(page.url(), HASH_RE);
+  assert.notEqual(page.url(), oldUrl);
+  assert.equal(await page.locator('#keep-note').isVisible(), true); // 新しいURLをブックマークし直してもらう
+});
+
+test('管理ページ(Googleの外): 前に使っていた Google のページの管理URL(…/exec?admin=…)を貼り付けても、つながる', async () => {
+  const key = srv.app.open().boot.key;
+  assert.equal(srv.app.run('apiAdmin', key, 'setBase', { url: EXEC }).ok, true);
+  assert.equal(srv.app.open({ admin: key }).boot.firstRun, false); // Google のページで、もう使い始めている
+  const page = await open(ADMIN_SITE(), { width: 1100, height: 900 });
+  await page.locator('#connect-url').fill(EXEC + '?admin=' + key);
+  await page.locator('#connect-set').click();
+  await page.locator('.range-row').first().waitFor();
+  assert.equal(page.url(), ADMIN_SITE() + '#d=' + DEPLOY + '&k=' + key);
+  const lost = await open(ADMIN_SITE()); // 鍵の付いていないURLだけを貼った人は、入れない(入り方を教える)
+  await lost.locator('#connect-url').fill(EXEC);
+  await lost.locator('#connect-set').click();
+  await lost.locator('#fatal').waitFor({ state: 'visible' });
+  assert.ok((await lost.locator('#fatal-text').textContent()).includes('showAdminUrl'));
+});
+
+test('管理ページ(Googleの外): Google 側が前の版のまま(デプロイし直していない)なら、やり方を教える', async () => {
+  const realPost = srv.app.apiPost;
+  srv.app.apiPost = (body) => (/"api":"(claim|admin)"/.test(body) ? realPost(JSON.stringify({ api: 'nope' })) : realPost(body)); // 前の版は、予約のほかは「読み取れません」と返す
+  const page = await open(ADMIN_SITE() + '?d=' + DEPLOY);
+  await page.locator('#fatal').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#fatal-text').textContent()).includes('新バージョン'));
+});
+
+test('管理ページ(Googleのページ): 「管理ページのURLを作り直す」は出さない(Googleの外のページだけの機能)', async () => {
+  const admin = await openAdmin();
+  await admin.locator('#settings > summary').click();
+  await admin.locator('#s-urls > summary').click();
+  assert.equal(await admin.locator('#s-rotate').isVisible(), false);
+  assert.equal(await admin.locator('#connect').isVisible(), false);
+});

@@ -6,7 +6,7 @@
 //
 // 保存先(スクリプトのプロパティ):
 //   ADMIN_KEY          管理ページ用の鍵
-//   ADMIN_SEEN         鍵つきのURLで管理ページを開いたことがあれば '1'(それまでは初回の案内を出し続ける)
+//   ADMIN_SEEN         鍵つきで管理ページを開いたことがあれば '1'(それまでは、初回の案内を出し続け、Google の外の管理ページにも鍵を渡す)
 //   SETTINGS           {displayName, template, baseUrl, guestPage, target, watch}  target: 予定を入れるカレンダー / watch: 空きの確認に使うカレンダー
 //                      guestPage は、相手用ページの置き場所。無ければ GUEST_PAGE_、'' なら Google のページを使う。
 //                      baseUrl は、持ち主に貼り付けてもらった「ウェブアプリのURL」。
@@ -59,10 +59,15 @@ function doPost(e) {
   var out;
   try {
     var body = e && e.postData && typeof e.postData.contents === 'string' ? e.postData.contents : '';
-    var msg = body.length <= 8000 ? json_(body) : null;
+    var msg = body.length <= 20000 ? json_(body) : null;
     if (msg && msg.api === 'book' && msg.req && typeof msg.req === 'object' && !Array.isArray(msg.req)) {
-      out = apiGuestBook(msg.req);
-    } else {
+      out = body.length <= 8000 ? apiGuestBook(msg.req) : null;
+    } else if (msg && msg.api === 'claim') {
+      out = claim_();
+    } else if (msg && msg.api === 'admin') {
+      out = adminHttp_(msg);
+    }
+    if (!out) {
       out = { ok: false, reason: 'invalid', error: '送られた内容を読み取れませんでした。ページを開き直して、もう一度お試しください。' };
     }
   } catch (err) {
@@ -71,6 +76,24 @@ function doPost(e) {
   return jsonOut_(out);
 }
 
+/**
+ * 管理ページ(Google の外に置いたページ)に、管理用の鍵を渡す。
+ * 渡すのは、鍵つきで管理ページを開いた人がまだいない間だけ(Google のページの「初回の案内」と同じ決まり)。
+ */
+function claim_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ADMIN_SEEN')) return { ok: false, reason: 'claimed' };
+  return { ok: true, key: props.getProperty('ADMIN_KEY') || firstKey_() };
+}
+/** 管理ページ(Google の外に置いたページ)からの操作。鍵が合っているときだけ動く。 */
+function adminHttp_(msg) {
+  if (msg.seen === true && isAdmin_(msg.key)) { // 鍵を控えたページからの操作。これ以降、鍵を持たない人には渡さない
+    var props = PropertiesService.getScriptProperties();
+    if (!props.getProperty('ADMIN_SEEN')) props.setProperty('ADMIN_SEEN', '1');
+  }
+  var payload = msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload) ? msg.payload : {};
+  return apiAdmin(msg.key, msg.action, payload);
+}
 function jsonOut_(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -107,7 +130,9 @@ function showAdminUrl() {
   var key = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
   // この関数は外からも呼べてしまうので、鍵は作らず、何も返さない(ログに出すだけ)
   if (!key) { Logger.log('まだ初回設定が済んでいません。ウェブアプリのURLを開いてください。'); return; }
-  Logger.log('管理ページ: ' + baseUrl_() + '?admin=' + key);
+  var outside = CORE_.adminUrl(baseUrl_(), guestPage_(), key);
+  if (outside.indexOf('?admin=') < 0) Logger.log('管理ページ(ふだん使うほう): ' + outside);
+  Logger.log('管理ページ(Google のページ): ' + baseUrl_() + '?admin=' + key);
   Logger.log('上のURLで開けないときは、ウェブアプリのURL(最後が /exec のもの)のうしろに、次の文字を付けて開いてください: ?admin=' + key);
 }
 
@@ -282,6 +307,17 @@ var ADMIN_ACTIONS_ = {
       owner: Session.getEffectiveUser().getEmail(),
       today: CORE_.toLocal(now).slice(0, 10), // 画面の「今日」は端末の時計ではなく日本時間で決める
     };
+  },
+
+  /**
+   * いまの管理用の鍵を捨てる(管理ページのURLを作り直すとき)。日程調整や設定は残る。
+   * このあと最初に鍵を受け取った人が、新しい持ち主になる。
+   */
+  release: function () {
+    var props = PropertiesService.getScriptProperties();
+    props.deleteProperty('ADMIN_KEY');
+    props.deleteProperty('ADMIN_SEEN');
+    return { ok: true };
   },
 
   /** 持ち主に貼り付けてもらった「ウェブアプリのURL」を覚える(管理ページのURLと、相手に送るURLの土台になる)。 */

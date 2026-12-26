@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadApp } from './gas-fake.mjs';
-import { buildSite } from '../build.mjs';
+import { buildSite, buildAdminSite } from '../build.mjs';
 
 const SHIM = `<script>
 window.google = { script: { run: (function () {
@@ -109,6 +109,9 @@ export async function startFakeGoogle(getApp) {
         if (req.method === 'GET' && url.pathname === SITE_PATH) {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
           res.end(buildSite());
+        } else if (req.method === 'GET' && url.pathname === SITE_PATH + 'admin.html') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(buildAdminSite());
         } else { res.writeHead(404); res.end('not found'); }
         return;
       }

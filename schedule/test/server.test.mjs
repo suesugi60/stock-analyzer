@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadApp } from './gas-fake.mjs';
-import { buildCode, buildSite, OUT, SITE_OUT } from '../build.mjs';
+import { buildCode, buildSite, buildAdminSite, OUT, SITE_OUT, ADMIN_SITE_OUT } from '../build.mjs';
 
 const jst = (y, mo, d, h, mi = 0) => Date.UTC(y, mo - 1, d, h - 9, mi);
 const NOW = jst(2026, 12, 22, 9);
@@ -154,6 +154,10 @@ test('相手用ページ(schedule/index.html)は、src から作り直した中�
   assert.equal(readFileSync(SITE_OUT, 'utf8'), buildSite(), 'src を直したら node schedule/build.mjs を実行する');
 });
 
+test('管理ページ(schedule/admin.html)は、src から作り直した中身と同じ(直したのに作り直し忘れた、を防ぐ)', () => {
+  assert.equal(readFileSync(ADMIN_SITE_OUT, 'utf8'), buildAdminSite(), 'src を直したら node schedule/build.mjs を実行する');
+});
+
 test('貼り付け用の Code.gs は、src から作り直した中身と同じ(直したのに作り直し忘れた、を防ぐ)', () => {
   assert.equal(readFileSync(OUT, 'utf8'), buildCode(), 'src を直したら node schedule/build.mjs を実行する');
 });
@@ -211,14 +215,15 @@ test('外のページからの予約: POST で送られた中身で、カレン�
   assert.equal(app.created().length, 1);
 });
 
-test('外のページからの予約: 形のおかしい送信(JSONでない・大きすぎる・知らない操作・管理の操作)は断り、何も変えない', () => {
+test('外のページからの予約: 形のおかしい送信(JSONでない・大きすぎる・知らない操作・鍵の違う管理の操作)は断り、何も変えない', () => {
   const { app, key, admin } = setup();
   const id = admin('create', pollInput()).poll.id;
   const before = JSON.stringify([...app.state.props]);
   for (const body of [
     'こんにちは', '', '[]', 'null', '5', JSON.stringify({ api: 'nope', req: {} }), JSON.stringify({ req: { id } }),
     JSON.stringify({ api: 'book' }), JSON.stringify({ api: 'book', req: 'x' }),
-    JSON.stringify({ api: 'admin', key, action: 'delete', payload: { id } }), // 管理の操作は、通信では受け付けない
+    JSON.stringify({ api: 'admin', key: 'x'.repeat(64), action: 'delete', payload: { id } }), // 鍵が違う管理の操作
+    JSON.stringify({ api: 'admin', action: 'delete', payload: { id } }), JSON.stringify({ api: 'admin', key: [key], action: 'delete', payload: { id } }),
     JSON.stringify({ api: 'book', req: { id, start: '2026-12-24T10:00', ...guest({ memo: 'あ'.repeat(30000) }) } }),
   ]) {
     const got = app.apiPost(body);
@@ -241,6 +246,65 @@ test('外のページからの予約: 途中で失敗しても、必ずJSONで�
   assert.equal(app.run('apiGuestLoad', id).ok, true); // 受付中のまま
   app.state.fail.getEvents = true;
   assert.deepEqual(app.apiGet({ api: 'load', id }).json, { ok: false, reason: 'error', title: 'お打ち合わせ', host: '' });
+});
+
+// ---------- 管理ページ(Google の外に置いたページ)からの通信 ----------
+// 持ち主が Google に複数ログインしていると、Google のページ(…/exec)は開けないことがある。
+// そこで管理ページも Google の外に置き、最初に「鍵を受け取る」通信をしてから、鍵つきで操作を送る。
+const post = (app, msg) => app.apiPost(JSON.stringify(msg)).json;
+
+test('管理(外のページ): はじめての人は、鍵を受け取れる。受け取った鍵で、管理の操作ができる', () => {
+  const app = loadApp({ now: NOW });
+  const got = post(app, { api: 'claim' });
+  assert.equal(got.ok, true);
+  assert.match(got.key, /^[0-9a-f]{64}$/);
+  assert.equal(post(app, { api: 'claim' }).key, got.key); // ブックマークの前に閉じてしまっても、同じ鍵をもう一度受け取れる
+  assert.equal(app.open().boot.key, got.key); // Google のページの初回の案内と同じ鍵
+  assert.equal(post(app, { api: 'admin', key: got.key, action: 'setBase', payload: { url: BASE } }).ok, true);
+  const init = post(app, { api: 'admin', key: got.key, action: 'init' });
+  assert.equal(init.ok, true);
+  assert.deepEqual(init.polls, []);
+  const made = post(app, { api: 'admin', key: got.key, action: 'create', payload: pollInput() });
+  assert.equal(made.ok, true);
+  assert.equal(made.poll.url, share(made.poll.id));
+  assert.equal(post(app, { api: 'admin', key: 'f'.repeat(64), action: 'init' }).reason, 'forbidden');
+});
+
+test('管理(外のページ): 鍵つきのURLで開いたあと(seen つきの操作のあと)は、鍵を持たない人はもう受け取れない', () => {
+  const app = loadApp({ now: NOW });
+  const key = post(app, { api: 'claim' }).key;
+  assert.equal(post(app, { api: 'admin', key, action: 'init' }).ok, true); // 受け取った直後の操作では、まだ締め切らない
+  assert.equal(post(app, { api: 'claim' }).ok, true);
+  assert.equal(post(app, { api: 'admin', key: 'f'.repeat(64), action: 'init', seen: true }).reason, 'forbidden'); // 鍵が違えば締め切りもしない
+  assert.equal(post(app, { api: 'claim' }).ok, true);
+  assert.equal(post(app, { api: 'admin', key, action: 'init', seen: true }).ok, true);
+  assert.deepEqual(post(app, { api: 'claim' }), { ok: false, reason: 'claimed' });
+  assert.equal(app.open().boot.page, 'info'); // Google のページでも、初回の案内はもう出ない
+  assert.equal(app.open().html.includes(key), false);
+});
+
+test('管理(外のページ): Google のページで管理ページを開いたことがあれば、鍵は受け取れない', () => {
+  const { app } = setup();
+  assert.deepEqual(post(app, { api: 'claim' }), { ok: false, reason: 'claimed' });
+});
+
+test('管理(外のページ): 「管理ページのURLを作り直す」と、いまの鍵は使えなくなり、新しい鍵を受け取り直せる(日程調整や設定は残る)', () => {
+  const { app, key, admin } = setup();
+  const id = admin('create', pollInput()).poll.id;
+  assert.deepEqual(admin('release'), { ok: true });
+  assert.equal(admin('init').reason, 'forbidden');
+  const fresh = post(app, { api: 'claim' });
+  assert.equal(fresh.ok, true);
+  assert.notEqual(fresh.key, key);
+  const init = post(app, { api: 'admin', key: fresh.key, action: 'init', seen: true });
+  assert.equal(init.polls[0].id, id);
+  assert.equal(init.settings.baseUrl, BASE);
+});
+
+test('showAdminUrl: Google の外に置いた管理ページのURLも、ログに出す', () => {
+  const { app, key } = setup();
+  app.run('showAdminUrl');
+  assert.ok(app.state.logs.some((line) => line.includes(PAGE + 'admin.html#d=DEPLOY&k=' + key)), app.state.logs.join('\n'));
 });
 
 // ---------- 相手に送るURL ----------

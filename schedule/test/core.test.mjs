@@ -296,3 +296,16 @@ test('shareUrl: 相手用ページが無い・ウェブアプリのURLから番�
   assert.equal(C.shareUrl('https://example.com/cal', 'https://example.github.io/schedule/', '0123456789abcdef'), 'https://example.com/cal?id=0123456789abcdef');
   assert.equal(C.shareUrl('http://127.0.0.1:8787/exec', 'https://example.github.io/schedule/', '0123456789abcdef'), 'http://127.0.0.1:8787/exec?id=0123456789abcdef');
 });
+
+// ---------- 管理ページのURL ----------
+test('adminUrl: 管理ページも Google の外に置いたページにする。鍵は # のうしろに付ける(サーバーに送られず、記録にも残らない場所)', () => {
+  const key = 'a'.repeat(64);
+  assert.equal(C.adminUrl('https://script.google.com/macros/s/AKfycbx_abc-123/exec', 'https://example.github.io/schedule/', key),
+    'https://example.github.io/schedule/admin.html#d=AKfycbx_abc-123&k=' + key);
+});
+
+test('adminUrl: 外のページが無い・ウェブアプリのURLから番号を取り出せない ときは、Google のページのURLにする', () => {
+  const key = 'a'.repeat(64);
+  assert.equal(C.adminUrl('https://script.google.com/macros/s/AKfycbx_abc-123/exec', '', key), 'https://script.google.com/macros/s/AKfycbx_abc-123/exec?admin=' + key);
+  assert.equal(C.adminUrl('http://127.0.0.1:8787/exec', 'https://example.github.io/schedule/', key), 'http://127.0.0.1:8787/exec?admin=' + key);
+});

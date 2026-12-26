@@ -68,6 +68,17 @@ const SITE_BOOT = `(function () {
   return { page: 'guest', id: id, api: 'https://script.google.com/macros/s/' + d + '/exec' };
 })()`;
 
+// 管理ページ: 鍵は # のうしろから読む(# のうしろは、ページを置いているサーバーには送られない)。
+// デプロイの番号は、はじめて開くときだけ ?d= でも受け取る(鍵を受け取ったあと、# のうしろにまとめ直す)。
+const ADMIN_SITE_BOOT = `(function () {
+  var q = new URLSearchParams(location.search);
+  var h = new URLSearchParams(location.hash.slice(1));
+  var d = h.get('d') || q.get('d') || '', k = h.get('k') || '';
+  if (!/^[A-Za-z0-9_-]{4,200}$/.test(d)) d = '';
+  if (!/^[0-9a-f]{64}$/.test(k)) k = '';
+  return { page: 'admin', site: true, firstRun: false, d: d, key: d ? k : '', api: d ? 'https://script.google.com/macros/s/' + d + '/exec' : '' };
+})()`;
+
 export function buildSite() {
   let html = page('guest.html');
   const swap = (from, to) => {
@@ -80,12 +91,28 @@ export function buildSite() {
   return html;
 }
 
+/** 管理ページ(Google の外に置く版)。URLは …/schedule/admin.html#d=<デプロイの番号>&k=<管理用の鍵>。 */
+export function buildAdminSite() {
+  let html = page('admin.html');
+  const swap = (from, to) => {
+    if (!html.includes(from)) throw new Error(`admin.html に ${from} がありません`);
+    html = html.replace(from, () => to);
+  };
+  swap('<!doctype html>', '<!doctype html>\n<!-- このファイルは自動で作られています。直すときは schedule/src/ を直して node schedule/build.mjs を実行します。 -->');
+  swap('<base target="_top">', SITE_HEAD.replace('<title>日程調整</title>', '<title>日程調整(管理ページ)</title>'));
+  swap('<script>var BOOT = /*BOOT*/null;</script>', '<script>var BOOT = ' + ADMIN_SITE_BOOT + ';</script>');
+  return html;
+}
+
 export const OUT = join(here, 'Code.gs');
 export const SITE_OUT = join(here, 'index.html');
+export const ADMIN_SITE_OUT = join(here, 'admin.html');
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   writeFileSync(OUT, buildCode());
   console.log('wrote ' + OUT);
   writeFileSync(SITE_OUT, buildSite());
   console.log('wrote ' + SITE_OUT);
+  writeFileSync(ADMIN_SITE_OUT, buildAdminSite());
+  console.log('wrote ' + ADMIN_SITE_OUT);
 }

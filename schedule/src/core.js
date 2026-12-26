@@ -213,8 +213,24 @@ var CORE_ = (function () {
    * 無いとき・ウェブアプリのURLから番号を取り出せないときは、Google のページのURL。
    */
   function shareUrl(base, guestPage, id) {
+    var d = deployId(base);
+    return guestPage && d ? guestPage + '?d=' + d + '&id=' + id : base + '?id=' + id;
+  }
+  /** ウェブアプリのURLから「デプロイの番号」を取り出す。取り出せないときは ''。 */
+  function deployId(base) {
     var m = /^https:\/\/script\.google\.com\/(?:[A-Za-z0-9.\/-]*\/)?s\/([A-Za-z0-9_-]+)\/exec$/.exec(text(base));
-    return guestPage && m ? guestPage + '?d=' + m[1] + '&id=' + id : base + '?id=' + id;
+    return m ? m[1] : '';
+  }
+
+  /**
+   * 管理ページのURL。
+   * Google の外に置いたページがあれば、その隣の admin.html にする。鍵は # のうしろに付ける(# のうしろは、ページを置いているサーバーへ送られない)。
+   * 無いとき・ウェブアプリのURLから番号を取り出せないときは、Google のページのURL。
+   */
+  function adminUrl(base, guestPage, key) {
+    var d = deployId(base);
+    if (!guestPage || !d) return base + '?admin=' + key;
+    return text(guestPage).replace(/[^\/]*$/, '') + 'admin.html#d=' + d + '&k=' + key;
   }
 
   function stamp(ms) {
@@ -231,7 +247,7 @@ var CORE_ = (function () {
     toMs: toMs, toLocal: toLocal, fmtDay: fmtDay, fmtTime: fmtTime, fmtSpan: fmtSpan, durLabel: durLabel,
     cleanRanges: cleanRanges, openStarts: openStarts, windowsOf: windowsOf, candidateLines: candidateLines, daysOf: daysOf,
     buildMessage: buildMessage, checkBooking: checkBooking, checkPoll: checkPoll, pollStatus: pollStatus,
-    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl, shareUrl: shareUrl,
+    eventTitle: eventTitle, gcalLink: gcalLink, webAppUrl: webAppUrl, shareUrl: shareUrl, adminUrl: adminUrl,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE_;
