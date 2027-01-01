@@ -759,13 +759,13 @@ test('主催者: 許可を二度押ししても、次の人まで許可しない
   await host.page.mouse.click(x, y);
   await sleep(500);
   assert.equal(await a.page.locator('#cards .card').count(), 1);
-  assert.equal(await b.page.locator('#cards .card').count(), 0);
+  assert.equal(await b.page.locator('#cards .card, #minis .mini').count(), 0);
   assert.equal(await host.page.locator('#requests .req').count(), 1);
 
   // 少し待てば、ふつうに許可できる
   await sleep(500);
   await reqRow(host.page, 'B').locator('.approve').click();
-  await b.page.locator('#cards .card').nth(49).waitFor();
+  await b.page.locator('#minis .mini').nth(49).waitFor(); // 50 枚は、小さく並べた一覧で出る
   assert.deepEqual([...host.errors, ...a.errors, ...b.errors], []);
 });
 
