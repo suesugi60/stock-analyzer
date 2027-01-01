@@ -2,7 +2,7 @@
 import { connect } from './net.mjs';
 import { DELAYS, LIMITS, MAX_NUMBER, WINNERS_SHOWN } from './logic.mjs';
 import { el, clear, renderBall, renderWinners, renderWaiting, toast, confirmDialog, letterOf } from './view.mjs';
-import { playDraw, cancelDraw, canAnimate } from './draw-show.mjs';
+import { playDraw, cancelDraw, canAnimate, reducedMotion } from './draw-show.mjs';
 import { createDrawSound, soundVerdict } from './draw-sound.mjs';
 
 const APP_VERSION = '2026-11-26'; // 「音を試す」の結果に出す版(音まわりを変えたら日付を進める)
@@ -20,6 +20,7 @@ const dom = {
   requests: $('requests'), requestsEmpty: $('requests-empty'), approveAll: $('approve-all'),
   current: $('host-current'), drawnCount: $('host-drawn-count'), drawBtn: $('draw-btn'), undoBtn: $('undo-btn'),
   fxToggle: $('fx-toggle'), soundToggle: $('sound-toggle'), soundHint: $('sound-hint'),
+  richToggle: $('rich-toggle'), winnerShow: $('winner-show'), winnerNames: $('winner-names'),
   board: $('board'), winnerStats: $('winner-stats'), winners: $('host-winners'), winnersNote: $('host-winners-note'),
   waitingList: $('host-waiting-list'), waitingEmpty: $('host-waiting-empty'), waitingNote: $('host-waiting-note'),
   waitingCount: $('host-waiting-count'),
@@ -99,12 +100,21 @@ function onMessage(msg) {
         // 新しい番号が1つ出た。ランダムに引いたとき(と、別の端末で出たとき)は抽選機を見せる。
         // 抽選機を見せないとき(盤面から押した・演出オフ・動きを減らす設定)も、音がオンなら決定音だけは鳴らす。
         if (!manualCall && fxOn && canAnimate()) {
-          show = playDraw({ n: msg.draws[msg.draws.length - 1], sound: soundOn ? drawSound : null });
+          // 「派手」のときは、番号が出る前に演出の強さ(金・虹)を見せる
+          const tier = msg.fx === 'rich' ? (msg.tier || 0) : 0;
+          show = playDraw({ n: msg.draws[msg.draws.length - 1], sound: soundOn ? drawSound : null, tier });
         } else if (soundOn) {
           drawSound.reveal();
         }
+        // 「派手」のときは、この番号でビンゴした人を大きく出す(抽選の演出が終わってから)
+        if (msg.fx === 'rich' && !reducedMotion()) {
+          const seq = msg.draws.length;
+          const fresh = msg.winners.filter((w) => w.at === seq);
+          if (fresh.length > 0) show.then(() => { if (snap && snap.draws.length === seq) showWinners(fresh); });
+        }
       } else if (before !== null && msg.draws.length < before) {
         cancelDraw(); // 取り消し・次のゲーム・リセット
+        hideWinners();
       }
       manualCall = false;
       // 新しくリーチになった人を知らせる。抽選の演出が出ている間は待つ(番号より先に分からないように)。
@@ -218,6 +228,10 @@ function render() {
 
   dom.fxToggle.setAttribute('aria-pressed', String(fxOn));
   dom.fxToggle.textContent = `抽選の演出: ${fxOn ? 'オン' : 'オフ'}`;
+  dom.richToggle.setAttribute('aria-pressed', String(snap.fx === 'rich'));
+  dom.richToggle.textContent = `演出の派手さ: ${snap.fx === 'rich' ? '派手' : 'これまでどおり'}`;
+  dom.richToggle.disabled = !online;
+  if (snap.fx !== 'rich') hideWinners();
   renderRequests();
   renderNumbers();
   renderWinnersBox();
@@ -439,6 +453,31 @@ dom.fxToggle.addEventListener('click', () => {
   fxOn = !fxOn;
   saveSetting(FX_KEY, fxOn ? '1' : '0');
   render();
+});
+
+// ---- 派手な演出 ----
+
+// ビンゴした人を大きく出す。名前は 3 人まで(同じ人の 2 枚目以降はまとめる)。押すか、少し待つと消える。
+let winnerTimer = null;
+function showWinners(list) {
+  const names = [...new Set(list.map((w) => w.name))];
+  const rank = Math.min(...list.map((w) => w.rank));
+  const shown = names.slice(0, 3).join('、') + (names.length > 3 ? ` ほか${names.length - 3}人` : '');
+  dom.winnerNames.textContent = `${rank}位 ${shown} さん`;
+  dom.winnerShow.hidden = true; // 出し直して、動きを最初からやり直す
+  void dom.winnerShow.offsetWidth;
+  dom.winnerShow.hidden = false;
+  if (soundOn) drawSound.fanfare();
+  clearTimeout(winnerTimer);
+  winnerTimer = setTimeout(hideWinners, 5000);
+}
+function hideWinners() { clearTimeout(winnerTimer); dom.winnerShow.hidden = true; }
+dom.winnerShow.addEventListener('click', hideWinners);
+
+// 演出の派手さ(部屋全体の設定)。押すと、全員の画面がすぐ切り替わる。
+dom.richToggle.addEventListener('click', () => {
+  if (!snap) return;
+  net.send({ t: 'fx', mode: snap.fx === 'rich' ? 'plain' : 'rich' });
 });
 
 // 音のスイッチと、「まだ音を出せません」の案内。音を出せるかどうかが変わるたびに呼ばれる。

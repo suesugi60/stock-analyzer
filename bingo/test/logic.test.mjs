@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   FREE, LINES, makeCard, analyzeCard, pickUncalled, normalizeName,
   isValidCount, isValidToken, rankWinners, seededRng, cryptoRng, LIMITS, DELAYS, MAX_NUMBER, WINNERS_SHOWN,
-  WAITING_SHOWN, waitingNumbers, summarizeCards, cardState,
+  WAITING_SHOWN, waitingNumbers, summarizeCards, cardState, drawTier,
 } from '../public/logic.mjs';
 
 test('定数: 上限と遅れの選択肢', () => {
@@ -180,4 +180,40 @@ test('cardState: 絞り込みに使う、カード 1 枚の状態', () => {
   assert.equal(cardState(analyzeCard(CARD_A, new Set([1, 16, 31, 46]))), 'reach');
   assert.equal(cardState(analyzeCard(CARD_C, new Set([11, 27, 42]))), 'near');
   assert.equal(cardState(analyzeCard(CARD_B, new Set())), 'other');
+});
+
+// ---- 番号が出る前の演出の強さ(0: ふつう / 1: 金 / 2: 虹) ----
+
+test('drawTier: 上位が決まるビンゴほど強い。予告なしのビンゴも、はずれ(何も起きない金・虹)もある', () => {
+  const at = (r) => () => r;
+  // ビンゴが出て、まだ上位(3 位以内)が空いている
+  assert.equal(drawTier({ bingo: true, winnersBefore: 0, waiting: true }, at(0)), 2);
+  assert.equal(drawTier({ bingo: true, winnersBefore: 2, waiting: true }, at(0.69)), 2);
+  assert.equal(drawTier({ bingo: true, winnersBefore: 0, waiting: true }, at(0.7)), 1);
+  assert.equal(drawTier({ bingo: true, winnersBefore: 0, waiting: true }, at(0.96)), 0);
+  // 上位が決まったあとのビンゴは控えめ
+  assert.equal(drawTier({ bingo: true, winnersBefore: 3, waiting: true }, at(0)), 1);
+  assert.equal(drawTier({ bingo: true, winnersBefore: 3, waiting: true }, at(0.5)), 0);
+  // ビンゴがたくさん出たあとは、ふつうに戻す(毎回光ると意味が無くなる)
+  assert.equal(drawTier({ bingo: true, winnersBefore: 10, waiting: true }, at(0)), 0);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 10, waiting: true }, at(0)), 0);
+  // はずれ: リーチの人がいるとき(=ビンゴがありえたとき)だけ
+  assert.equal(drawTier({ bingo: false, winnersBefore: 0, waiting: true }, at(0)), 2);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 0, waiting: true }, at(0.04)), 1);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 0, waiting: true }, at(0.16)), 0);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 3, waiting: true }, at(0)), 1);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 3, waiting: true }, at(0.08)), 0);
+  assert.equal(drawTier({ bingo: false, winnersBefore: 0, waiting: false }, at(0)), 0);
+});
+
+test('drawTier: 虹が出たら、たいていビンゴが出る(確定ではない)', () => {
+  const rng = seededRng(7);
+  let rainbow = 0;
+  let rainbowHit = 0;
+  for (let i = 0; i < 20000; i++) {
+    const bingo = rng() < 0.15; // リーチの人がいる場面の 15% でビンゴが出るとして
+    if (drawTier({ bingo, winnersBefore: 0, waiting: true }, rng) === 2) { rainbow++; if (bingo) rainbowHit++; }
+  }
+  const rate = rainbowHit / rainbow;
+  assert.ok(rate > 0.6 && rate < 0.9, `虹のあとにビンゴが出る割合 ${rate.toFixed(2)}`);
 });

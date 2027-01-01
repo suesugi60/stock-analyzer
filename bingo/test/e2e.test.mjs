@@ -2,7 +2,7 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { startServer, closeAll, fresh, joinPlayer, grant, Client, HOST_PASSWORD } from './helpers.mjs';
+import { startServer, closeAll, fresh, joinPlayer, grant, lineNumbers, Client, HOST_PASSWORD } from './helpers.mjs';
 // 環境にプリインストールされた playwright は require でしか解決できない
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -12,15 +12,20 @@ let server;
 let browser;
 const contexts = [];
 
+let loud; // 演出の強さのくじを、いちばん強い側に固定したサーバー(ビンゴ → 虹、リーチの人がいるときのはずれ → 虹)
 before(async () => {
-  server = await startServer();
+  // FX_ROLL=0.99: 演出の強さのくじを「ふつう」に固定する(演出の長さが毎回変わらないように)
+  server = await startServer({ vars: { FX_ROLL: '0.99' } });
+  loud = await startServer({ vars: { FX_ROLL: '0' } });
   browser = await chromium.launch();
 });
 after(async () => {
   closeAll();
   await browser?.close();
   await server?.stop();
+  await loud?.stop();
   assert.doesNotMatch(server.log(), /Uncaught|\[ERROR\]/);
+  assert.doesNotMatch(loud.log(), /Uncaught|\[ERROR\]/);
 });
 afterEach(async () => {
   closeAll();
@@ -31,7 +36,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 新しいブラウザ(別の人)でページを開く。エラーは errors に集まる。
 // motion: true にすると抽選の演出が出る。既定は「動きを減らす」設定(演出なし)。
-async function openPage(path = '/', { viewport = PHONE, context, motion = false } = {}) {
+async function openPage(path = '/', { viewport = PHONE, context, motion = false, base = null } = {}) {
   const ctx = context ?? (await browser.newContext({ viewport, reducedMotion: motion ? 'no-preference' : 'reduce' }));
   if (!context) contexts.push(ctx);
   ctx.setDefaultTimeout(TIMEOUT);
@@ -39,7 +44,7 @@ async function openPage(path = '/', { viewport = PHONE, context, motion = false 
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.goto(server.http + path);
+  await page.goto((base ?? server.http) + path);
   return { page, ctx, errors };
 }
 
@@ -386,8 +391,8 @@ test('ページに Content-Security-Policy が付いている', async () => {
 
 const DESKTOP = { width: 1280, height: 800 };
 
-async function openHost(viewport = DESKTOP, { motion = false } = {}) {
-  const h = await openPage('/host', { viewport, motion });
+async function openHost(viewport = DESKTOP, { motion = false, base = null } = {}) {
+  const h = await openPage('/host', { viewport, motion, base });
   await h.page.fill('#password', HOST_PASSWORD);
   await h.page.click('#login-btn');
   await h.page.locator('#panel').waitFor();
@@ -1583,12 +1588,12 @@ test('音を試す: ブラウザが音を止めたままのときは、そう伝
 
 // ---- リスナーのスマホでも、抽選の音が鳴る ----
 
-async function openListenerWithAudio({ motion = false, init = null, userAgent = undefined } = {}) {
+async function openListenerWithAudio({ motion = false, init = null, userAgent = undefined, base = null } = {}) {
   const ctx = await browser.newContext({ viewport: PHONE, reducedMotion: motion ? 'no-preference' : 'reduce', userAgent });
   contexts.push(ctx);
   await tapAudio(ctx);
   if (init) await ctx.addInitScript(init);
-  const listener = await openPage('/', { context: ctx });
+  const listener = await openPage('/', { context: ctx, base });
   await listener.page.locator('#conn', { hasText: '接続中' }).waitFor();
   return listener;
 }
@@ -1847,4 +1852,181 @@ test('一覧表示: 10 枚までは、これまでどおり大きい表示で始
   assert.equal(await page.locator('#view-big').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#minis .mini').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+// ---- 派手な演出(部屋の設定が「派手」のとき) ----
+
+// 抽選機の演出が出たら、強さ(0: ふつう / 1: 金 / 2: 虹)を確かめて、タップで飛ばす。
+async function skipShow(page, tier) {
+  const show = page.locator('#draw-show');
+  await show.waitFor({ state: 'visible' });
+  assert.equal(await show.getAttribute('data-tier'), String(tier));
+  await show.click();
+  await show.waitFor({ state: 'hidden' });
+}
+
+test('派手: カードが届くと開封の演出が出る。リーチで合図が出る。虹のあとは溜めてから番号が出る。ビンゴは順位つきで大きく祝う', async () => {
+  const { c: host } = await fresh(loud);
+  const { page, errors } = await openPage('/', { motion: true, base: loud.http });
+  await page.locator('#conn', { hasText: '接続中' }).waitFor();
+  assert.equal(await page.locator('#pack').isVisible(), false);
+  await seat(host, page, 'たろう', 1);
+  // カードが届いた: 開封の演出。押すと閉じる
+  await page.locator('#pack').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#pack-text').innerText()).includes('1枚'));
+  await page.locator('#pack').click();
+  await page.locator('#pack').waitFor({ state: 'hidden' });
+
+  const numbers = await readCard(page, 1);
+  const row = numbers.slice(0, 5);
+  const others = Array.from({ length: 75 }, (_, i) => i + 1).filter((n) => !numbers.includes(n));
+  // リーチの人がいないうちは、ふつうの演出
+  for (const n of row.slice(0, 4)) { await call(host, n); await skipShow(page, 0); }
+  // 4 つ目でリーチ: 合図が画面を横切る
+  await page.locator('#cutin').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#cutin-text').innerText()).includes('リーチ'));
+  await page.locator('#cutin').waitFor({ state: 'hidden' });
+
+  // リーチの人がいる。ビンゴにならない番号でも、強い演出(はずれ)が出ることがある
+  await call(host, others[0]);
+  const show = page.locator('#draw-show');
+  await show.waitFor({ state: 'visible' });
+  const startedAt = Date.now();
+  assert.equal(await show.getAttribute('data-tier'), '2');
+  assert.ok(await show.evaluate((el) => el.classList.contains('tier-2')));
+  assert.ok((await page.locator('#draw-show-title').innerText()).includes('激アツ'));
+  // ふつうなら 2.6 秒ほどで番号が出るが、虹は長く回し、静まって溜めてから出る
+  await sleep(3000);
+  assert.equal(await page.locator('#draw-show-ball').isVisible(), false, '3 秒たっても、まだ番号は出ない');
+  await page.locator('#draw-show.hush').waitFor();
+  await page.locator('#draw-show-ball').waitFor({ state: 'visible' });
+  assert.ok(Date.now() - startedAt >= 4200, `番号が出るまで ${Date.now() - startedAt}ms`);
+  assert.ok(await show.evaluate((el) => el.classList.contains('revealed')));
+  await show.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#celebrate').isVisible(), false, 'はずれのときは祝わない');
+
+  // ビンゴが出る番号: 虹。出たあと、順位つきで大きく祝う
+  await call(host, row[4]);
+  await skipShow(page, 2);
+  await page.locator('#celebrate.rich').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#celebrate .celebrate-text').innerText()).includes('BINGO'));
+  assert.equal((await page.locator('#celebrate .celebrate-rank').innerText()).trim(), '1位!');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('派手: 開いた直後・再読み込みの直後は、開封の演出も祝いも出さない', async () => {
+  const { c: host } = await fresh(loud);
+  const { page, errors } = await openPage('/', { motion: true, base: loud.http });
+  await seat(host, page, 'たろう', 2);
+  await page.locator('#pack').waitFor({ state: 'visible' });
+  await page.reload();
+  await page.locator('#cards .card').nth(1).waitFor();
+  await sleep(500);
+  assert.equal(await page.locator('#pack').isVisible(), false);
+  assert.equal(await page.locator('#cutin').isVisible(), false);
+  assert.equal(await page.locator('#celebrate').isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('これまでどおり: 主催者が切り替えると、全員の画面が元の演出に戻る。もう一度押すと派手に戻る', async () => {
+  const { c: ws } = await fresh(loud);
+  const host = await openHost(DESKTOP, { base: loud.http });
+  const toggle = host.page.locator('#rich-toggle');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.ok((await toggle.innerText()).includes('派手'));
+  await toggle.click();
+  await host.page.locator('#rich-toggle[aria-pressed="false"]').waitFor();
+  assert.ok((await toggle.innerText()).includes('これまでどおり'));
+
+  const { page, errors } = await openPage('/', { motion: true, base: loud.http });
+  await seat(ws, page, 'たろう', 1);
+  await sleep(400);
+  assert.equal(await page.locator('#pack').isVisible(), false, '開封の演出は出ない');
+  const numbers = await readCard(page, 1);
+  const row = numbers.slice(0, 5);
+  for (const n of row.slice(0, 4)) { await call(ws, n); await skipShow(page, 0); }
+  await sleep(300);
+  assert.equal(await page.locator('#cutin').isVisible(), false, 'リーチの合図は出ない');
+  // ビンゴが出る番号でも、ふつうの演出。祝いも、これまでどおり
+  await call(ws, row[4]);
+  await skipShow(page, 0);
+  await page.locator('#celebrate').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#celebrate').evaluate((el) => el.classList.contains('rich')), false);
+  assert.equal(await page.locator('#celebrate .celebrate-rank').count(), 0);
+  assert.equal(await host.page.locator('#winner-show').isVisible(), false);
+
+  // 派手に戻す
+  await toggle.click();
+  await host.page.locator('#rich-toggle[aria-pressed="true"]').waitFor();
+  assert.ok((await toggle.innerText()).includes('派手'));
+  // 開いているリスナーにも、すぐ届く(カードが届くと、開封の演出が出る)
+  await page.locator('#celebrate').click();
+  await page.locator('#celebrate').waitFor({ state: 'hidden' });
+  await page.click('#more-btn');
+  await page.fill('#count', '1');
+  await page.click('#request-btn');
+  const { req } = await ws.next('req_add');
+  ws.send({ t: 'approve', id: req.id, count: 1 });
+  await page.locator('#pack').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#pack-text').innerText()).includes('1枚'));
+  assert.deepEqual([...host.errors, ...errors], []);
+});
+
+test('主催者(派手): 虹の演出が主催者画面にも出て、ビンゴした人が順位つきで大きく出る。押すと消える', async () => {
+  const { c: ws } = await fresh(loud);
+  const host = await openHost(DESKTOP, { motion: true, base: loud.http });
+  const a = await joinPlayer(loud);
+  const you = await grant(ws, a.c, 'たろう', 1);
+  const row = lineNumbers(you.cards[0].numbers, 0);
+  // 別の端末(ここでは ws)から出した番号は、主催者画面にも抽選機が出る
+  for (const n of row.slice(0, 4)) { await call(ws, n); await skipShow(host.page, 0); }
+  assert.equal(await host.page.locator('#winner-show').isVisible(), false);
+  await call(ws, row[4]);
+  await skipShow(host.page, 2);
+  await host.page.locator('#winner-show').waitFor({ state: 'visible' });
+  const text = await host.page.locator('#winner-names').innerText();
+  assert.ok(text.includes('たろう') && text.includes('1位'), text);
+  await host.page.locator('#winner-show').click();
+  await host.page.locator('#winner-show').waitFor({ state: 'hidden' });
+  // 取り消すと、出たままにならない
+  const overflow = await host.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+  assert.deepEqual(host.errors, []);
+});
+
+test('音(派手): カードが届いたとき・リーチ・ビンゴで、それぞれ音が鳴る', async () => {
+  const { c: host } = await fresh(loud);
+  const listener = await openListenerWithAudio({ motion: true, base: loud.http });
+  const page = listener.page;
+  await page.fill('#name', 'たろう');
+  await page.fill('#count', '1');
+  await page.click('#request-btn');
+  const { req } = await host.next('req_add');
+  await sleep(300);
+  await resetPeak(page);
+  host.send({ t: 'approve', id: req.id, count: 1 });
+  await page.locator('#pack').waitFor({ state: 'visible' });
+  await sleep(1500);
+  assert.ok((await peakOf(page)) > 0.2, `カードが届いた音(${await peakOf(page)})`);
+  await page.locator('#pack').click();
+  const row = (await readCard(page, 1)).slice(0, 5);
+  for (const n of row.slice(0, 3)) { await call(host, n); await skipShow(page, 0); }
+  await sleep(300);
+  await resetPeak(page);
+  await call(host, row[3]);
+  await skipShow(page, 0);
+  await page.locator('#cutin').waitFor({ state: 'visible' });
+  await sleep(600);
+  assert.ok((await peakOf(page)) > 0.2, `リーチの音(${await peakOf(page)})`);
+  await page.locator('#cutin').waitFor({ state: 'hidden' });
+  await sleep(300);
+  await resetPeak(page);
+  await call(host, row[4]);
+  await skipShow(page, 2);
+  await page.locator('#celebrate.rich').waitFor({ state: 'visible' });
+  await sleep(1200);
+  assert.ok((await peakOf(page)) > 0.2, `ビンゴの音(${await peakOf(page)})`);
+  assert.deepEqual(listener.errors, []);
 });

@@ -7,7 +7,8 @@ import {
 } from './helpers.mjs';
 
 let server;
-before(async () => { server = await startServer(); });
+// FX_ROLL=0.99: 演出の強さのくじを「ふつう」に固定する(強さを確かめるテストは、別のサーバーを立てる)
+before(async () => { server = await startServer({ vars: { FX_ROLL: '0.99' } }); });
 after(async () => {
   closeAll();
   await server?.stop();
@@ -29,7 +30,7 @@ test('静的ファイルとWebSocketの入口', async () => {
 test('hello: 知らない合い札は未申請の状態が返る', async () => {
   const { state } = await joinPlayer(server);
   assert.deepEqual(state, {
-    t: 'state', accepting: false, delay: 0, draws: [], lastAge: null, winners: [], waiting: NO_WAITING, you: EMPTY_YOU,
+    t: 'state', accepting: false, delay: 0, draws: [], lastAge: null, winners: [], waiting: NO_WAITING, fx: 'rich', you: EMPTY_YOU,
   });
 });
 
@@ -51,7 +52,7 @@ test('auth: 合言葉が違えば auth_fail wrong、合っていれば host が�
   assert.equal((await c.next('auth_fail')).reason, 'wrong');
   c.send({ t: 'auth', password: HOST_PASSWORD });
   assert.deepEqual(await c.next('host'), {
-    t: 'host', accepting: false, delay: 0, draws: [], winners: [], waiting: NO_WAITING, requests: [], players: [], blocked: [],
+    t: 'host', accepting: false, delay: 0, draws: [], winners: [], waiting: NO_WAITING, fx: 'rich', tier: 0, requests: [], players: [], blocked: [],
   });
 });
 
@@ -114,7 +115,7 @@ test('auth: HOST_PASSWORD が未設定なら誰も入れない(unset)', async ()
 
 // ---- 受付・申請・許可 ----
 
-const EMPTY_HOST = { requests: [], players: [], blocked: [], draws: [], winners: [], waiting: NO_WAITING };
+const EMPTY_HOST = { requests: [], players: [], blocked: [], draws: [], winners: [], waiting: NO_WAITING, fx: 'rich', tier: 0 };
 
 test('すべてリセット: 主催者に空の host が返り、受付と遅れはそのまま', async () => {
   const { c: host } = await joinHost(server);
@@ -480,11 +481,11 @@ test('call が全員に届く', async () => {
   const a = await joinPlayer(server);
   const b = await joinPlayer(server);
   host.send({ t: 'call', n: 7 });
-  assert.deepEqual(await a.c.next('draw'), { t: 'draw', n: 7, seq: 1, winners: [], waiting: NO_WAITING });
-  assert.deepEqual(await b.c.next('draw'), { t: 'draw', n: 7, seq: 1, winners: [], waiting: NO_WAITING });
+  assert.deepEqual(await a.c.next('draw'), { t: 'draw', n: 7, seq: 1, tier: 0, winners: [], waiting: NO_WAITING });
+  assert.deepEqual(await b.c.next('draw'), { t: 'draw', n: 7, seq: 1, tier: 0, winners: [], waiting: NO_WAITING });
   assert.deepEqual((await host.next('host')).draws, [7]);
   host.send({ t: 'call', n: 70 });
-  assert.deepEqual(await a.c.next('draw'), { t: 'draw', n: 70, seq: 2, winners: [], waiting: NO_WAITING });
+  assert.deepEqual(await a.c.next('draw'), { t: 'draw', n: 70, seq: 2, tier: 0, winners: [], waiting: NO_WAITING });
   assert.deepEqual((await joinPlayer(server)).state.draws, [7, 70]);
 });
 
@@ -631,7 +632,7 @@ test('undo のあと同じ番号を出せる', async () => {
   await call(host, a.c, 20);
   host.send({ t: 'undo' });
   await a.c.next('undo');
-  assert.deepEqual(await call(host, a.c, 20), { t: 'draw', n: 20, seq: 2, winners: [], waiting: NO_WAITING });
+  assert.deepEqual(await call(host, a.c, 20), { t: 'draw', n: 20, seq: 2, tier: 0, winners: [], waiting: NO_WAITING });
 });
 
 test('途中で配ったカードには発表済みの番号が効き、配った時点でそろっていればビンゴ', async () => {
@@ -784,7 +785,7 @@ test('すべてリセット: 全員が未申請に戻り、同じ接続のまま
   assert.deepEqual(await b.c.next('reset'), { t: 'reset' });
   assert.deepEqual(await host.next('host'), { t: 'host', accepting: true, delay: 3, ...EMPTY_HOST });
   assert.deepEqual((await joinPlayer(server, a.token)).state, {
-    t: 'state', accepting: true, delay: 3, draws: [], lastAge: null, winners: [], waiting: NO_WAITING, you: EMPTY_YOU,
+    t: 'state', accepting: true, delay: 3, draws: [], lastAge: null, winners: [], waiting: NO_WAITING, fx: 'rich', you: EMPTY_YOU,
   });
   a.c.send({ t: 'request', name: 'A2', count: 1 });
   assert.equal((await host.next('req_add')).req.name, 'A2');
@@ -865,7 +866,7 @@ test('200人がつながっていても、発表が全員に3秒以内に届く'
   host.send({ t: 'call', n: 42 });
   const draws = await Promise.all(players.map((p) => p.c.next('draw', 3000)));
   assert.equal(draws.length, 200);
-  for (const d of draws) assert.deepEqual(d, { t: 'draw', n: 42, seq: 1, winners: [], waiting: NO_WAITING });
+  for (const d of draws) assert.deepEqual(d, { t: 'draw', n: 42, seq: 1, tier: 0, winners: [], waiting: NO_WAITING });
 });
 
 // ---- 見直しで見つかった点 ----
@@ -969,7 +970,7 @@ test('setup: 合言葉が決まっていなければ、最初の人が決めら�
 
     first.send({ t: 'setup', password: FIRST_PASSWORD });
     assert.deepEqual(await first.next('host'), {
-      t: 'host', accepting: false, delay: 0, draws: [], winners: [], waiting: NO_WAITING, requests: [], players: [], blocked: [],
+      t: 'host', accepting: false, delay: 0, draws: [], winners: [], waiting: NO_WAITING, fx: 'rich', tier: 0, requests: [], players: [], blocked: [],
     });
     // 決めた接続は、そのまま主催者として操作できる
     first.send({ t: 'accepting', on: true });
@@ -1248,5 +1249,89 @@ test('リーチの一覧は、起動し直しても残る', async () => {
     closeAll();
     await s1.stop();
     await s2?.stop();
+  }
+});
+
+// ---- 演出の派手さ(部屋全体の設定)と、番号が出る前の演出の強さ ----
+
+test('演出の派手さ: 最初は「派手」。主催者が切り替えると全員に届き、つなぎ直しても残る', async () => {
+  const { c: host, snap } = await fresh(server);
+  host.send({ t: 'fx', mode: 'rich' });
+  assert.equal((await host.next('host')).fx, 'rich');
+  const a = await joinPlayer(server);
+  assert.equal(a.state.fx, 'rich');
+  host.send({ t: 'fx', mode: 'plain' });
+  assert.equal((await a.c.next('fx')).mode, 'plain');
+  assert.equal((await host.next('host')).fx, 'plain');
+  const b = await joinPlayer(server);
+  assert.equal(b.state.fx, 'plain');
+  for (const mode of ['loud', '', null, 1, undefined]) {
+    host.send({ t: 'fx', mode });
+    assert.equal((await host.next('error')).code, 'bad_message', String(mode));
+  }
+  // リスナーは切り替えられない
+  a.c.send({ t: 'fx', mode: 'rich' });
+  assert.equal((await a.c.next('error')).code, 'forbidden');
+  host.send({ t: 'fx', mode: 'rich' });
+  await host.next('host');
+  assert.ok(snap);
+});
+
+test('演出の強さ: リーチの人がいないうちは「ふつう」。ビンゴが出る番号は強く、はずれもある。「これまでどおり」では常にふつう', async () => {
+  // FX_ROLL=0: くじを常にいちばん強い側に倒す(ビンゴ → 虹、リーチの人がいるときのはずれ → 虹)
+  const s2 = await startServer({ vars: { FX_ROLL: '0' } });
+  try {
+    const { c: host } = await fresh(s2);
+    const a = await joinPlayer(s2);
+    const you = await grant(host, a.c, 'たろう', 1);
+    const numbers = you.cards[0].numbers;
+    const row = lineNumbers(numbers, 0); // いちばん上の横 1 列(5 個)
+    const others = Array.from({ length: 75 }, (_, i) => i + 1).filter((n) => !numbers.includes(n));
+    // リーチの人がいないうちは、ふつう
+    for (const n of row.slice(0, 4)) {
+      host.send({ t: 'call', n });
+      const d = await a.c.next('draw');
+      assert.equal(d.tier, 0, `リーチ前の ${n}`);
+      assert.equal((await host.next('host')).tier, 0);
+    }
+    // リーチの人がいる。ビンゴにならない番号でも、はずれの演出が出ることがある
+    host.send({ t: 'call', n: others[0] });
+    assert.equal((await a.c.next('draw')).tier, 2);
+    assert.equal((await host.next('host')).tier, 2);
+    // 「これまでどおり」にすると、ビンゴが出る番号でもふつう
+    host.send({ t: 'fx', mode: 'plain' });
+    await a.c.next('fx');
+    await host.next('host');
+    host.send({ t: 'call', n: others[1] });
+    assert.equal((await a.c.next('draw')).tier, 0);
+    await host.next('host');
+    // 「派手」に戻して、ビンゴが出る番号
+    host.send({ t: 'fx', mode: 'rich' });
+    await a.c.next('fx');
+    await host.next('host');
+    host.send({ t: 'call', n: row[4] });
+    const d = await a.c.next('draw');
+    assert.equal(d.tier, 2);
+    assert.equal(d.winners.length, 1);
+    assert.equal((await host.next('host')).tier, 2);
+  } finally {
+    closeAll();
+    await s2.stop();
+  }
+});
+
+test('演出の強さ: くじしだいで、ビンゴが出る番号でも金になる', async () => {
+  const s2 = await startServer({ vars: { FX_ROLL: '0.8' } });
+  try {
+    const { c: host } = await fresh(s2);
+    const a = await joinPlayer(s2);
+    const you = await grant(host, a.c, 'たろう', 1);
+    const row = lineNumbers(you.cards[0].numbers, 0);
+    for (const n of row.slice(0, 4)) { host.send({ t: 'call', n }); assert.equal((await a.c.next('draw')).tier, 0); await host.next('host'); }
+    host.send({ t: 'call', n: row[4] });
+    assert.equal((await a.c.next('draw')).tier, 1);
+  } finally {
+    closeAll();
+    await s2.stop();
   }
 });

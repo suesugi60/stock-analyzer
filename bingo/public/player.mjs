@@ -2,7 +2,7 @@
 import { connect } from './net.mjs';
 import { analyzeCard, cardState, summarizeCards, normalizeName, isValidCount, isValidToken, LIMITS, WINNERS_SHOWN } from './logic.mjs';
 import { el, clear, renderBall, renderCard, renderMini, renderWinners, renderWaiting, toast, confirmDialog, letterOf } from './view.mjs';
-import { playDraw, cancelDraw, canAnimate } from './draw-show.mjs';
+import { playDraw, cancelDraw, canAnimate, reducedMotion } from './draw-show.mjs';
 import { createDrawSound } from './draw-sound.mjs';
 
 const TOKEN_KEY = 'bingo.v1.token';
@@ -21,6 +21,7 @@ const dom = {
   soundToggle: $('sound-toggle'), soundHint: $('sound-hint'), countLabel: $('count-label'),
   myLast: $('my-last'), myWaitsList: $('my-waits-list'), cardTools: $('card-tools'), viewMini: $('view-mini'), viewBig: $('view-big'),
   filters: $('filters'), cardsEmpty: $('cards-empty'), minis: $('minis'), cardView: $('card-view'), cardViewBody: $('card-view-body'),
+  cutin: $('cutin'), cutinText: $('cutin-text'), pack: $('pack'), packCards: $('pack-cards'), packText: $('pack-text'),
 };
 
 // 抽選の音。開くたびに必ずオンで始める(保存しない)。ほかのアプリの音は止めず、端末の消音(マナーモード)には従う。
@@ -39,6 +40,7 @@ const state = {
   winners: [],
   waiting: { list: [], total: 0 }, // リーチの人(画面に見せている分)
   you: EMPTY_YOU,
+  fx: 'rich',        // 演出の派手さ(部屋全体の設定): 'rich'(派手) / 'plain'(これまでどおり)
   moreOpen: false,   // 「追加で申請する」を開いているか
   sending: false,    // 申請・取り消しの返事を待っているか
 };
@@ -64,6 +66,11 @@ let showingSeq = null;          // いま抽選の演出を見せている番号
 let showToken = 0;              // 演出の打ち切りを見分けるための通し番号
 const cardNodes = new Map();    // カード番号 → 要素
 let knownBingo = null;          // 前回の描画でビンゴしていたカード番号(初回は null)
+// ---- 派手な演出 ----
+const tiers = new Map();        // 何個目の番号か → 番号が出る前の演出の強さ(0: ふつう / 1: 金 / 2: 虹)
+let knownReach = null;          // 前回の描画でリーチだったカード番号(初回は null)
+let knownCount = null;          // 前回の描画で持っていたカードの枚数(初回は null)
+let fxShown = 0;                // 前回の描画で見せていた番号の個数(新しい番号が出たときだけ、リーチの合図を出す)
 let lastShown = 0;
 
 // ---- 合い札(このブラウザが誰かを示す秘密の文字列) ----
@@ -111,6 +118,8 @@ async function considerHandover(candidate, you) {
   token = candidate;
   if (!store(token)) dom.storageNote.hidden = false;
   knownBingo = null; // 切り替えた直後は祝わない
+  knownReach = null;
+  knownCount = null;
   state.moreOpen = false;
   net.send({ t: 'hello', token });
 }
@@ -152,7 +161,10 @@ function reveal(seq) {
   // 抽選機を見せない端末(動きを減らす設定)でも、画面を開いていれば、番号が出たときの音だけは鳴らす
   const animated = canAnimate();
   if (!animated && soundOn && document.visibilityState === 'visible') drawSound.reveal();
-  playDraw({ n: state.draws[seq - 1], sound: soundOn ? drawSound : null }).then(() => {
+  // 「派手」のときは、番号が出る前に演出の強さ(金・虹)を見せる
+  const tier = state.fx === 'rich' ? (tiers.get(seq) || 0) : 0;
+  tiers.delete(seq);
+  playDraw({ n: state.draws[seq - 1], sound: soundOn ? drawSound : null, tier }).then(() => {
     if (token !== showToken) return; // 取り消しや取り直しで打ち切られた
     showingSeq = null;
     if (seq <= state.draws.length && seq > state.shown) { state.shown = seq; advanceWaiting(); }
@@ -185,6 +197,8 @@ function onMessage(msg) {
       clearReveals();
       stopShow();
       state.ready = true;
+      state.fx = msg.fx === 'plain' ? 'plain' : 'rich';
+      tiers.clear();
       state.accepting = msg.accepting;
       state.delay = msg.delay;
       state.draws = msg.draws;
@@ -221,6 +235,7 @@ function onMessage(msg) {
       state.draws[msg.seq - 1] = msg.n;
       state.winners = state.winners.filter((w) => w.at < msg.seq).concat(msg.winners);
       pendingWaiting.set(msg.seq, msg.waiting);
+      tiers.set(msg.seq, msg.tier === 1 || msg.tier === 2 ? msg.tier : 0);
       scheduleReveal(msg.seq, state.delay * 1000);
       return; // 描画は reveal がする
     case 'undo':
@@ -245,6 +260,9 @@ function onMessage(msg) {
       break;
     case 'delay':
       state.delay = msg.sec;
+      break;
+    case 'fx':
+      state.fx = msg.mode === 'plain' ? 'plain' : 'rich';
       break;
     case 'round':
       clearReveals();
@@ -458,11 +476,38 @@ function render() {
     lastWaitsKey = '';
   }
 
-  // 新しくビンゴしたら祝う(開いた直後は祝わない)
+  // ---- 自分に起きたことの演出 ----
+  const rich = state.fx === 'rich' && !reducedMotion();
+
+  // カードが届いた(開いた直後は出さない)
+  if (state.ready) {
+    if (rich && knownCount !== null && you.cards.length > knownCount) showPack(you.cards.length - knownCount);
+    knownCount = you.cards.length;
+  }
+
+  // 新しくビンゴしたら祝う(開いた直後は祝わない)。「派手」のときは、順位も出して大きく祝う
+  let celebrated = false;
   if (knownBingo !== null) {
-    for (const no of nowBingo) if (!knownBingo.has(no)) { celebrate(); break; }
+    for (const no of nowBingo) {
+      if (knownBingo.has(no)) continue;
+      // 順位 = それより前の番号でビンゴした枚数 + 1(同じ番号でのビンゴは同じ順位)。一覧に入りきらないほど後なら出さない
+      const earlier = state.winners.filter((w) => w.at < state.shown).length;
+      celebrate(rich ? { rank: earlier < WINNERS_SHOWN ? earlier + 1 : null } : null);
+      celebrated = true;
+      break;
+    }
   }
   if (state.ready) knownBingo = nowBingo;
+
+  // 新しい番号でリーチになったら合図を出す(ビンゴと重なったときは、ビンゴだけ)
+  const reachNow = new Set(analyzed.filter((x) => x.group === 'reach').map((x) => x.card.no));
+  if (state.ready) {
+    if (rich && !celebrated && knownReach !== null && state.shown > fxShown) {
+      for (const no of reachNow) if (!knownReach.has(no)) { showCutin('リーチ!'); break; }
+    }
+    knownReach = reachNow;
+    fxShown = state.shown;
+  }
 
   // リーチの人と待ち番号
   renderWaiting(dom.waitingList, dom.waitingNote, state.waiting);
@@ -476,21 +521,53 @@ function render() {
 }
 
 let celebrateTimer = null;
-function celebrate() {
+// big: 「派手」のときの大きい祝い({ rank })。null なら、これまでどおりの祝い。
+function celebrate(big = null) {
   clear(dom.celebrate);
+  dom.celebrate.classList.toggle('rich', big !== null);
+  if (big) dom.celebrate.appendChild(el('span', { class: 'celebrate-rays' }));
   dom.celebrate.appendChild(el('span', { class: 'celebrate-text', text: 'BINGO!' }));
+  if (big && big.rank) dom.celebrate.appendChild(el('span', { class: 'celebrate-rank', text: `${big.rank}位!` }));
   const colors = ['B', 'I', 'N', 'G', 'O'];
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < (big ? 70 : 28); i++) {
     const piece = el('i', { class: `confetti col-${colors[i % 5]}` });
     piece.style.left = `${Math.random() * 100}%`;
-    piece.style.animationDelay = `${Math.random() * 0.6}s`;
+    piece.style.animationDelay = `${Math.random() * (big ? 1.6 : 0.6)}s`;
     piece.style.animationDuration = `${1.6 + Math.random() * 1.2}s`;
     dom.celebrate.appendChild(piece);
   }
   dom.celebrate.hidden = false;
+  if (big && soundOn) drawSound.fanfare();
   clearTimeout(celebrateTimer);
-  celebrateTimer = setTimeout(() => { dom.celebrate.hidden = true; }, 3200);
+  celebrateTimer = setTimeout(() => { dom.celebrate.hidden = true; }, big ? 4600 : 3200);
 }
+
+// 画面を横切る合図(リーチ! など)。押す操作のじゃまはしない。
+let cutinTimer = null;
+function showCutin(text) {
+  dom.cutinText.textContent = text;
+  dom.cutin.hidden = true; // 出し直して、動きを最初からやり直す
+  void dom.cutin.offsetWidth;
+  dom.cutin.hidden = false;
+  if (soundOn) drawSound.sting();
+  clearTimeout(cutinTimer);
+  cutinTimer = setTimeout(() => { dom.cutin.hidden = true; }, 1700);
+}
+
+// カードが届いたときの開封。袋が出て、はじけて、カードが飛び出す。押すと閉じる。
+let packTimer = null;
+function showPack(count) {
+  clear(dom.packCards);
+  for (let i = 0; i < Math.min(count, 7); i++) dom.packCards.appendChild(el('i', { class: `pack-card pc-${i}` }));
+  dom.packText.textContent = `カードが ${count}枚 届きました!`;
+  dom.pack.hidden = true;
+  void dom.pack.offsetWidth;
+  dom.pack.hidden = false;
+  if (soundOn) drawSound.pack();
+  clearTimeout(packTimer);
+  packTimer = setTimeout(() => { dom.pack.hidden = true; }, 3000);
+}
+dom.pack.addEventListener('click', () => { clearTimeout(packTimer); dom.pack.hidden = true; });
 
 // ---- 操作 ----
 
