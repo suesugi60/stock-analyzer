@@ -2030,3 +2030,82 @@ test('音(派手): カードが届いたとき・リーチ・ビンゴで、そ�
   assert.ok((await peakOf(page)) > 0.2, `ビンゴの音(${await peakOf(page)})`);
   assert.deepEqual(listener.errors, []);
 });
+
+// ---- 見直しで見つかった点 ----
+
+test('派手: カードをたくさん持つ人には、リーチの合図を最初の 1 回だけ出す(番号のたびに出さない)', async () => {
+  const { c: host } = await fresh(server);
+  const { page, errors } = await openPage('/', { motion: true });
+  await page.locator('#conn', { hasText: '接続中' }).waitFor();
+  await seat(host, page, 'たろう', 12);
+  await page.locator('#pack').click();
+  await page.click('#view-big');
+  const cards = [];
+  for (let no = 1; no <= 12; no++) cards.push(await readCard(page, no));
+  const called = new Set();
+  let banners = 0;
+  // 番号を 1 つ出して飛ばし、そのあと合図が出たかを見る
+  const step = async (n) => {
+    if (called.has(n)) return false;
+    called.add(n);
+    await call(host, n);
+    await skipShow(page, 0);
+    await sleep(350);
+    const celebrating = await page.locator('#celebrate').isVisible();
+    if (celebrating) { await page.locator('#celebrate').click(); await page.locator('#celebrate').waitFor({ state: 'hidden' }); }
+    const shown = await page.locator('#cutin').isVisible();
+    if (shown) { banners++; await page.locator('#cutin').waitFor({ state: 'hidden' }); }
+    return shown;
+  };
+  // カード 1 のいちばん上の横 1 列を、最後の 1 つだけ残して開ける → どこかで最初のリーチ
+  for (const n of cards[0].slice(0, 4)) await step(n);
+  assert.equal(banners, 1, `最初のリーチで 1 回だけ出る(${banners} 回)`);
+  // ほかのカードも次々にリーチにする。合図は、もう出ない
+  for (const card of cards.slice(1, 6)) for (const n of card.slice(5, 9)) await step(n);
+  const reach = Number(((await page.locator('#summary').innerText()).match(/リーチ\s*(\d+)/) || [0, 0])[1]);
+  const bingo = Number(((await page.locator('#summary').innerText()).match(/ビンゴ\s*(\d+)/) || [0, 0])[1]);
+  assert.ok(reach + bingo >= 3, `リーチかビンゴのカードが増えている(リーチ ${reach}・ビンゴ ${bingo})`);
+  assert.equal(banners, 1, `合図は最初の 1 回だけ(${banners} 回)`);
+  assert.deepEqual(errors, []);
+});
+
+test('派手: 回る光は、画面を覆うのに必要な大きさまで(大きすぎると、スマホで重くなる)', async () => {
+  const { c: host } = await fresh(loud);
+  const { page, errors } = await openPage('/', { motion: true, base: loud.http });
+  await seat(host, page, 'たろう', 1);
+  await page.locator('#pack').click();
+  const row = (await readCard(page, 1)).slice(0, 5);
+  for (const n of row.slice(0, 4)) { await call(host, n); await skipShow(page, 0); }
+  await call(host, row[4]);
+  await page.locator('#draw-show.tier-2').waitFor();
+  const vmax = Math.max(PHONE.width, PHONE.height);
+  const rays = await page.locator('#draw-show').evaluate((el) => parseFloat(getComputedStyle(el, '::before').width));
+  // 斜めまで覆うには長辺の約 1.5 倍。それより大きくしない
+  assert.ok(rays >= vmax * 1.45 && rays <= vmax * 1.6, `抽選機の光 ${rays}px(長辺 ${vmax}px)`);
+  await page.locator('#draw-show').click();
+  await page.locator('#celebrate.rich .celebrate-rays').waitFor();
+  const cheer = await page.locator('#celebrate .celebrate-rays').evaluate((el) => el.getBoundingClientRect().width);
+  assert.ok(cheer <= vmax * 2.3, `祝いの光 ${cheer}px`); // 回っているので、見かけの幅は最大で対角線ぶん
+  const side = await page.locator('#celebrate .celebrate-rays').evaluate((el) => parseFloat(getComputedStyle(el).width));
+  assert.ok(side >= vmax * 1.45 && side <= vmax * 1.6, `祝いの光 ${side}px(長辺 ${vmax}px)`);
+  assert.deepEqual(errors, []);
+});
+
+test('主催者(派手): ビンゴした人の発表が出ている間に次の番号が出たら、発表を消して抽選機を見せる', async () => {
+  const { c: ws } = await fresh(loud);
+  const host = await openHost(DESKTOP, { motion: true, base: loud.http });
+  const a = await joinPlayer(loud);
+  const you = await grant(ws, a.c, 'たろう', 1);
+  const numbers = you.cards[0].numbers;
+  const row = lineNumbers(numbers, 0);
+  for (const n of row.slice(0, 4)) { await call(ws, n); await skipShow(host.page, 0); }
+  await call(ws, row[4]);
+  await skipShow(host.page, 2);
+  await host.page.locator('#winner-show').waitFor({ state: 'visible' });
+  // 発表が出ているうちに、別の端末から次の番号
+  const other = Array.from({ length: 75 }, (_, i) => i + 1).find((n) => !numbers.includes(n));
+  await call(ws, other);
+  await host.page.locator('#draw-show').waitFor({ state: 'visible' });
+  await host.page.locator('#winner-show').waitFor({ state: 'hidden', timeout: 1500 });
+  assert.deepEqual(host.errors, []);
+});
