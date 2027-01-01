@@ -57,6 +57,7 @@ export class BingoRoom extends DurableObject {
     super(ctx, env);
     this.store = new Store(ctx.storage);
     this.cardsMax = Number(env.CARDS_MAX) || LIMITS.CARDS_MAX;
+    this.personMax = Number(env.PERSON_MAX) || LIMITS.PERSON_MAX; // 1人が持てる合計
     this.pendingMax = Number(env.PENDING_MAX) || LIMITS.PENDING_MAX;
     this.waitingMax = Number(env.WAITING_MAX) || WAITING_SHOWN;
     // SQLite から読んだものの控え。休止すると消えるので、なければ読み直す。
@@ -324,10 +325,13 @@ export class BingoRoom extends DurableObject {
     if (!this.store.accepting()) return fail(ws, 'closed');
 
     // カードを1枚でも持ったら名前は変えられない。
-    const hasCards = player ? this.store.cardCountOf(player.id) > 0 : false;
+    const held = player ? this.store.cardCountOf(player.id) : 0;
+    const hasCards = held > 0;
     const name = hasCards ? player.name : normalizeName(msg.name);
     if (!name) return fail(ws, 'bad_name');
     if (!isValidCount(msg.count)) return fail(ws, 'bad_count');
+    // 持っている分と合わせて、1人の合計の上限まで
+    if (held + msg.count > this.personMax) return fail(ws, 'person_full');
     if (player && this.store.latestRequest(player.id)?.status === 'pending') return fail(ws, 'already_pending');
     if (this.store.pendingCount() >= this.pendingMax) return fail(ws, 'busy');
 
@@ -461,6 +465,8 @@ export class BingoRoom extends DurableObject {
     if (!isValidCount(msg.count)) return fail(ws, 'bad_count');
     const req = Number.isInteger(msg.id) ? this.store.pendingRequest(msg.id) : null;
     if (!req) return fail(ws, 'not_found');
+    // 主催者が枚数を増やして許可しても、1人の合計の上限は超えない
+    if (this.store.cardCountOf(req.pid) + msg.count > this.personMax) return fail(ws, 'person_full');
     if (this.#cardTotal() + msg.count > this.cardsMax) return fail(ws, 'cards_full');
 
     const won = this.#issue(req, msg.count);
@@ -476,11 +482,14 @@ export class BingoRoom extends DurableObject {
   }
 
   // 届いた順に許可し、部屋全体の上限に達したら止まる。止まったら、押した主催者に知らせる。
+  // 1人の合計の上限を超える申請(上限を変える前から残っていたものなど)は配らずに飛ばし、申請のまま残す。
   #approveAll(ws) {
     const done = [];
     let won = false;
     let full = false;
+    let personFull = false;
     for (const req of this.store.pendingRequests()) {
+      if (this.store.cardCountOf(req.pid) + req.count > this.personMax) { personFull = true; continue; }
       if (this.#cardTotal() + req.count > this.cardsMax) { full = true; break; }
       if (this.#issue(req, req.count)) won = true;
       done.push(req.pid);
@@ -490,6 +499,7 @@ export class BingoRoom extends DurableObject {
     if (this.#refreshWaiting()) this.#sendWaiting();
     this.#toHosts(this.#hostState());
     if (full) fail(ws, 'cards_full');
+    if (personFull) fail(ws, 'person_full');
   }
 
   #reject(ws, msg) {

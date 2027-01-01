@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import {
   FREE, LINES, makeCard, analyzeCard, pickUncalled, normalizeName,
   isValidCount, isValidToken, rankWinners, seededRng, cryptoRng, LIMITS, DELAYS, MAX_NUMBER, WINNERS_SHOWN,
-  WAITING_SHOWN, waitingNumbers,
+  WAITING_SHOWN, waitingNumbers, summarizeCards, cardState,
 } from '../public/logic.mjs';
 
 test('定数: 上限と遅れの選択肢', () => {
   assert.equal(MAX_NUMBER, 75);
-  assert.deepEqual(LIMITS, { NAME_MAX: 20, COUNT_MAX: 50, CARDS_MAX: 5000, PENDING_MAX: 1000 });
+  assert.deepEqual(LIMITS, { NAME_MAX: 20, COUNT_MAX: 100, PERSON_MAX: 100, CARDS_MAX: 5000, PENDING_MAX: 1000 });
   assert.deepEqual(DELAYS, [0, 3, 5, 8, 10, 15, 20, 30]);
   assert.equal(WINNERS_SHOWN, 100);
 });
@@ -103,8 +103,8 @@ test('normalizeName', () => {
 });
 
 test('isValidCount / isValidToken', () => {
-  for (const ok of [1, 50]) assert.equal(isValidCount(ok), true);
-  for (const ng of [0, 51, 2.5, -1, 1e9, '3', null, NaN]) assert.equal(isValidCount(ng), false);
+  for (const ok of [1, 50, 100]) assert.equal(isValidCount(ok), true);
+  for (const ng of [0, 101, 2.5, -1, 1e9, '3', null, NaN]) assert.equal(isValidCount(ng), false);
   assert.equal(isValidToken('a'.repeat(64)), true);
   assert.equal(isValidToken('0123456789abcdef'.repeat(4)), true);
   for (const ng of ['A'.repeat(64), 'a'.repeat(63), 'g'.repeat(64), 1, null]) assert.equal(isValidToken(ng), false);
@@ -136,4 +136,48 @@ test('waitingNumbers: あと1つの列の、足りない番号', () => {
   // 同じ番号を2つの列が待っていても、1回だけ
   const cross = waitingNumbers(c, new Set([c[1], c[2], c[3], c[4], c[5], c[10], c[15], c[20]]));
   assert.deepEqual(cross, [c[0]]);
+});
+
+// ---- 自分のカード全体の状況(複数枚を持つ人向け) ----
+
+// 行優先の 25 個。中央(12 番目)は FREE = 0。
+const CARD_A = [1, 16, 31, 46, 61, 2, 17, 32, 47, 62, 3, 18, 0, 48, 63, 4, 19, 33, 49, 64, 5, 20, 34, 50, 65];
+const CARD_B = [6, 21, 36, 51, 66, 7, 22, 37, 52, 67, 8, 23, 0, 53, 68, 9, 24, 38, 54, 69, 10, 25, 39, 55, 70];
+const CARD_C = [1, 26, 41, 56, 71, 11, 27, 42, 57, 72, 12, 28, 0, 58, 73, 13, 29, 43, 59, 74, 14, 30, 44, 60, 75];
+const CARD_D = [15, 30, 45, 60, 61, 14, 29, 44, 59, 74, 13, 28, 0, 58, 73, 12, 27, 43, 57, 72, 11, 26, 42, 56, 71];
+const mine = (...list) => list.map((numbers, i) => ({ no: i + 1, numbers }));
+
+test('summarizeCards: リーチの枚数、出ればビンゴになる番号、いまの番号が入った枚数', () => {
+  const s = summarizeCards(mine(CARD_A, CARD_B, CARD_C), new Set([1, 16, 31, 46]), 1);
+  assert.deepEqual(s, { total: 3, bingo: 0, reach: 1, near: 0, waits: [{ n: 61, count: 1 }], hits: 2 });
+});
+
+test('summarizeCards: ビンゴしたカードの待ち番号は数えない。あと2つの枚数', () => {
+  const called = new Set([1, 16, 31, 46, 61, 11, 27, 42]);
+  const s = summarizeCards(mine(CARD_A, CARD_B, CARD_C), called, 61);
+  assert.equal(s.bingo, 1);
+  assert.equal(s.reach, 0);
+  assert.equal(s.near, 1);   // C の 2 行目が「あと2つ」
+  assert.deepEqual(s.waits, []);
+  assert.equal(s.hits, 1);   // 61 は A だけ
+});
+
+test('summarizeCards: 同じ番号を待つカードが多い順、同じなら小さい番号から', () => {
+  const called = new Set([1, 16, 31, 46, 15, 30, 45, 60, 7, 22, 37, 52]);
+  const s = summarizeCards(mine(CARD_A, CARD_B, CARD_D), called, null);
+  assert.equal(s.reach, 3);
+  assert.deepEqual(s.waits, [{ n: 61, count: 2 }, { n: 67, count: 1 }]);
+  assert.equal(s.hits, 0);
+});
+
+test('summarizeCards: カードが無い・壊れた入力でも落ちない', () => {
+  assert.deepEqual(summarizeCards([], new Set(), 5), { total: 0, bingo: 0, reach: 0, near: 0, waits: [], hits: 0 });
+  assert.deepEqual(summarizeCards(null, new Set(), null), { total: 0, bingo: 0, reach: 0, near: 0, waits: [], hits: 0 });
+});
+
+test('cardState: 絞り込みに使う、カード 1 枚の状態', () => {
+  assert.equal(cardState(analyzeCard(CARD_A, new Set([1, 16, 31, 46, 61]))), 'bingo');
+  assert.equal(cardState(analyzeCard(CARD_A, new Set([1, 16, 31, 46]))), 'reach');
+  assert.equal(cardState(analyzeCard(CARD_C, new Set([11, 27, 42]))), 'near');
+  assert.equal(cardState(analyzeCard(CARD_B, new Set())), 'other');
 });
