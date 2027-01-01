@@ -6,6 +6,20 @@ const MIX_MS = 1900;   // 玉が跳ね回る時間
 const DROP_MS = 650;   // 玉が1つ出てくる時間
 const HOLD_MS = 1100;  // 番号を見せておく時間
 
+// 派手な演出(番号が出る前に、何か起きそうだと知らせる)。tier 0: ふつう / 1: 金 / 2: 虹。
+// 強いほど長く回し、虹は出る直前に一瞬静まって溜める。強い演出でも何も起きないことがある(サーバーが決める)。
+const TIER_EXTRA_MIX = [0, 900, 1700]; // 玉が跳ね回る時間の上乗せ
+const TIER_HUSH = [0, 0, 700];         // 出る直前の溜め(静まる時間)
+const TIER_EXTRA_HOLD = [0, 200, 400]; // 番号を見せておく時間の上乗せ
+const TIER_TITLE = ['抽選中…', 'チャンス!?', '激アツ!!'];
+// 演出の長さ(番号が見えるまで / 全体)。tier は 0〜2 に丸める。
+export function showTimes(tier = 0) {
+  const t = tier === 1 || tier === 2 ? tier : 0;
+  const mix = MIX_MS + TIER_EXTRA_MIX[t];
+  const hush = TIER_HUSH[t];
+  return { tier: t, mix, hush, reveal: mix + hush + DROP_MS, total: mix + hush + DROP_MS + HOLD_MS + TIER_EXTRA_HOLD[t] };
+}
+
 // 絵の中の座標(canvas の論理サイズ)
 const W = 320;
 const H = 300;
@@ -35,9 +49,10 @@ export function cancelDraw() {
 }
 
 // 番号 n の演出を見せる。終わったとき(飛ばされたとき・打ち切られたときも)に解決する。
-// sound: { roll(ms), drop(), reveal(), stop() } を渡すと音を鳴らす。
+// sound: { roll(ms), drop(), reveal(), stop(), hype?(tier, ms) } を渡すと音を鳴らす。
+// tier: 派手な演出の強さ(0: ふつう / 1: 金 / 2: 虹)。
 // 「動きを減らす」設定の端末や、画面が見えていないときは、何も出さずにすぐ解決する。
-export function playDraw({ n, sound = null }) {
+export function playDraw({ n, sound = null, tier = 0 }) {
   cancelDraw();
   const root = document.getElementById('draw-show');
   const canvas = document.getElementById('draw-show-canvas');
@@ -52,19 +67,28 @@ export function playDraw({ n, sound = null }) {
     canvas.width = W * dpr;
     canvas.height = H * dpr;
 
+    const times = showTimes(tier);
+    const level = times.tier;
     const balls = makeBalls();
     const startedAt = performance.now();
     let last = startedAt;
     let frame = 0;
     let dropped = false;
+    let hushed = false;
     let revealed = false;
     let done = false;
 
     ballEl.hidden = true;
     ballEl.className = 'ball huge';
-    titleEl.textContent = '抽選中…';
+    titleEl.textContent = TIER_TITLE[level];
+    root.classList.remove('tier-1', 'tier-2', 'hush', 'revealed');
+    if (level > 0) root.classList.add(`tier-${level}`);
+    root.dataset.tier = String(level);
     root.hidden = false;
-    if (sound) sound.roll(MIX_MS);
+    if (sound) {
+      sound.roll(times.mix);
+      if (level > 0 && typeof sound.hype === 'function') sound.hype(level, times.mix + times.hush);
+    }
 
     function finish() {
       if (done) return;
@@ -73,6 +97,7 @@ export function playDraw({ n, sound = null }) {
       clearTimeout(safety);
       root.removeEventListener('click', finish);
       root.hidden = true;
+      root.classList.remove('tier-1', 'tier-2', 'hush', 'revealed');
       ballEl.hidden = true;
       if (sound) sound.stop();
       if (current && current.finish === finish) current = null;
@@ -86,6 +111,8 @@ export function playDraw({ n, sound = null }) {
       ballEl.textContent = String(n);
       ballEl.hidden = false;
       titleEl.textContent = `${letter} の ${n}番!`;
+      root.classList.remove('hush');
+      root.classList.add('revealed');
       if (sound) sound.reveal();
     }
 
@@ -95,24 +122,30 @@ export function playDraw({ n, sound = null }) {
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
 
-      // 回している間は勢いよく、玉が出るころには落ち着かせる
-      const energy = elapsed < MIX_MS ? 1 : Math.max(0.12, 1 - (elapsed - MIX_MS) / 500);
+      // 回している間は勢いよく、玉が出るころには落ち着かせる。虹は、出る直前に一瞬静まる(溜め)
+      const energy = elapsed < times.mix ? 1 : Math.max(0.12, 1 - (elapsed - times.mix) / 500);
       step(balls, dt, energy);
+      if (times.hush > 0 && !hushed && elapsed >= times.mix) {
+        hushed = true;
+        root.classList.add('hush');
+        titleEl.textContent = '………';
+      }
 
-      if (!dropped && elapsed >= MIX_MS) {
+      const dropAt = times.mix + times.hush;
+      if (!dropped && elapsed >= dropAt) {
         dropped = true;
         if (sound) sound.drop();
       }
-      const dropT = dropped ? Math.min(1, (elapsed - MIX_MS) / DROP_MS) : -1;
-      draw(ctx, dpr, balls, elapsed, energy, dropT, COLORS[letter]);
+      const dropT = dropped ? Math.min(1, (elapsed - dropAt) / DROP_MS) : -1;
+      draw(ctx, dpr, balls, elapsed, energy, dropT, COLORS[letter], level, times.mix);
 
-      if (!revealed && elapsed >= MIX_MS + DROP_MS) reveal();
-      if (elapsed >= MIX_MS + DROP_MS + HOLD_MS) { finish(); return; }
+      if (!revealed && elapsed >= times.reveal) reveal();
+      if (elapsed >= times.total) { finish(); return; }
       frame = requestAnimationFrame(tick);
     }
 
     // 描画が止まっても(省電力など)、必ず終わらせる
-    const safety = setTimeout(finish, MIX_MS + DROP_MS + HOLD_MS + 1200);
+    const safety = setTimeout(finish, times.total + 1200);
     root.addEventListener('click', finish);
     current = { finish };
     frame = requestAnimationFrame(tick);
@@ -208,14 +241,14 @@ function ball(ctx, x, y, r, color) {
   ctx.fill();
 }
 
-function draw(ctx, dpr, balls, elapsed, energy, dropT, pickedColor) {
+function draw(ctx, dpr, balls, elapsed, energy, dropT, pickedColor, level = 0, mixMs = MIX_MS) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  // 回している間は、機械ごと小刻みに揺らす
-  const shake = energy > 0.5 ? Math.sin(elapsed / 28) * 2.2 : 0;
+  // 回している間は、機械ごと小刻みに揺らす(強い演出ほど大きく)
+  const shake = energy > 0.5 ? Math.sin(elapsed / 28) * 2.2 * (1 + level * 0.9) : 0;
   ctx.save();
   ctx.translate(shake, Math.cos(elapsed / 33) * (shake ? 1.2 : 0));
 
@@ -238,7 +271,7 @@ function draw(ctx, dpr, balls, elapsed, energy, dropT, pickedColor) {
   ctx.fill();
 
   // ハンドル(回している間だけ回る)
-  const turn = energy > 0.5 ? elapsed / 110 : MIX_MS / 110;
+  const turn = energy > 0.5 ? elapsed / (110 - level * 25) : mixMs / 110;
   const hubX = GLOBE.x + GLOBE.r + 6;
   const hubY = GLOBE.y + 8;
   const gripX = hubX + Math.cos(turn) * 26;
@@ -270,6 +303,14 @@ function draw(ctx, dpr, balls, elapsed, energy, dropT, pickedColor) {
   ctx.lineWidth = 6;
   ctx.strokeStyle = INK;
   ctx.stroke();
+  // 強い演出のとき、球のふちを光らせる(金は金色、虹は色を回す)
+  if (level > 0 && energy > 0.5) {
+    ctx.beginPath();
+    ctx.arc(GLOBE.x, GLOBE.y, GLOBE.r + 7, 0, Math.PI * 2);
+    ctx.lineWidth = 5 + Math.sin(elapsed / 90) * 2;
+    ctx.strokeStyle = level === 2 ? `hsl(${Math.floor(elapsed / 3) % 360}, 95%, 58%)` : '#ffb800';
+    ctx.stroke();
+  }
   // ガラスのつや
   ctx.beginPath();
   ctx.arc(GLOBE.x, GLOBE.y, GLOBE.r - 14, Math.PI * 1.08, Math.PI * 1.42);

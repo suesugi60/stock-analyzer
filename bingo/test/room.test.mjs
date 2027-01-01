@@ -7,7 +7,8 @@ import {
 } from './helpers.mjs';
 
 let server;
-before(async () => { server = await startServer(); });
+// FX_ROLL=0.99: 演出の強さのくじを「ふつう」に固定する(強さを確かめるテストは、別のサーバーを立てる)
+before(async () => { server = await startServer({ vars: { FX_ROLL: '0.99' } }); });
 after(async () => {
   closeAll();
   await server?.stop();

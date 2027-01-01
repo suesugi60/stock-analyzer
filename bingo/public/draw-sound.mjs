@@ -320,6 +320,94 @@ export function createDrawSound({ polite = false } = {}) {
       });
     },
 
+    // ---- 派手な演出の音 ----
+
+    // 番号が出る前の盛り上げ。ms は番号が出るまでの時間。金: 上がっていくきらめき。虹: 速くなる鼓動と、せり上がる音。
+    hype(tier, ms) {
+      play(() => {
+        const at = ctx.currentTime;
+        const total = ms / 1000;
+        if (tier >= 2) {
+          // 鼓動(だんだん速く)
+          let t = 0;
+          let gap = 0.42;
+          while (t < total - 0.1) {
+            const osc = ctx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(95, at + t);
+            osc.frequency.exponentialRampToValueAtTime(48, at + t + 0.16);
+            blip(osc, { at: at + t, decay: 0.2, level: 0.6 });
+            t += gap;
+            gap = Math.max(0.13, gap * 0.88);
+          }
+          // せり上がる音
+          const rise = ctx.createOscillator();
+          rise.type = 'sawtooth';
+          rise.frequency.setValueAtTime(180, at);
+          rise.frequency.exponentialRampToValueAtTime(1500, at + total);
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.value = 1800;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.0001, at);
+          gain.gain.exponentialRampToValueAtTime(0.16, at + total * 0.85);
+          gain.gain.exponentialRampToValueAtTime(0.0001, at + total + 0.05);
+          rise.connect(filter);
+          filter.connect(gain);
+          gain.connect(output());
+          rise.start(at);
+          rise.stop(at + total + 0.1);
+        } else {
+          // きらめき(少しずつ高く)
+          const notes = [784, 880, 988, 1175, 1319, 1568, 1760, 2093];
+          const step = Math.max(0.12, total / (notes.length + 1));
+          notes.forEach((freq, i) => {
+            if (i * step < total) tone(freq, { at: at + i * step, decay: 0.3, level: 0.22 });
+          });
+        }
+      });
+    },
+
+    // ビンゴ!(ファンファーレ)
+    fanfare() {
+      play(() => {
+        const at = ctx.currentTime;
+        const melody = [[523.25, 0], [659.25, 0.11], [783.99, 0.22], [1046.5, 0.33], [783.99, 0.5], [1046.5, 0.62]];
+        for (const [freq, delay] of melody) tone(freq, { at: at + delay, decay: 0.32, level: 0.42, type: 'square' });
+        for (const freq of [523.25, 659.25, 783.99, 1046.5, 1318.5]) tone(freq, { at: at + 0.8, decay: 1.3, level: 0.26 });
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.value = 5000;
+        blip(noise(0.9), { at: at + 0.8, decay: 0.8, level: 0.28, filter });
+      });
+    },
+
+    // リーチ!(短い合図)
+    sting() {
+      play(() => {
+        const at = ctx.currentTime;
+        tone(987.77, { at, decay: 0.16, level: 0.4, type: 'square' });
+        tone(1318.5, { at: at + 0.1, decay: 0.16, level: 0.4, type: 'square' });
+        tone(1975.5, { at: at + 0.2, decay: 0.4, level: 0.36 });
+      });
+    },
+
+    // カードが届いた(袋が開く)
+    pack() {
+      play(() => {
+        const at = ctx.currentTime;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(500, at + 0.55);
+        filter.frequency.exponentialRampToValueAtTime(4000, at + 0.85);
+        filter.Q.value = 0.8;
+        blip(noise(0.5), { at: at + 0.55, attack: 0.05, decay: 0.32, level: 0.5, filter });
+        for (const [freq, delay] of [[1318.5, 0.9], [1568, 0.98], [2093, 1.06], [2637, 1.14]]) {
+          tone(freq, { at: at + delay, decay: 0.5, level: 0.3 });
+        }
+      });
+    },
+
     // 飛ばしたとき・打ち切ったときに、鳴っている音を止める(待たせている音も鳴らさない)
     stop() {
       generation += 1;

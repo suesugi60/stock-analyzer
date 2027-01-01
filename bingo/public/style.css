@@ -654,3 +654,152 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 .num.awaited { border: 3px dashed var(--pink); background: #ffe0ec; }
 .board-legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .legend-mark { flex: none; width: 22px; height: 16px; border: 3px dashed var(--pink); border-radius: 6px; background: #ffe0ec; }
+
+/* ==== 派手な演出(部屋の設定が「派手」のとき) ==== */
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes flash { 0% { opacity: 0.95; } 100% { opacity: 0; } }
+@keyframes beat { from { transform: scale(1); } to { transform: scale(1.12); } }
+@keyframes jitter {
+  0% { transform: translate(0, 0); } 25% { transform: translate(-3px, 2px); } 50% { transform: translate(3px, -2px); }
+  75% { transform: translate(-2px, -3px); } 100% { transform: translate(2px, 3px); }
+}
+
+/* ---- 番号が出る前: 金(tier-1)・虹(tier-2)。強いほど、何か起きやすい ---- */
+.draw-show.tier-1, .draw-show.tier-2 { overflow: hidden; }
+.draw-show.tier-1 > *, .draw-show.tier-2 > * { position: relative; z-index: 1; }
+.draw-show.tier-1 { background-color: #fff0b3; }
+.draw-show.tier-1::before, .draw-show.tier-2::before {
+  content: ""; position: absolute; left: 50%; top: 45%; width: 220vmax; height: 220vmax; margin: -110vmax 0 0 -110vmax;
+  animation: spin 9s linear infinite;
+}
+.draw-show.tier-1::before { background: repeating-conic-gradient(from 0deg, rgba(255, 184, 0, 0) 0 9deg, rgba(255, 184, 0, 0.45) 9deg 18deg); }
+.draw-show.tier-1 .show-title { color: #a05a00; font-size: 30px; animation: beat 0.45s ease-in-out infinite alternate; }
+.draw-show.tier-2 { background-color: #141b45; background-image: none; }
+.draw-show.tier-2::before {
+  background:
+    repeating-conic-gradient(from 0deg, rgba(20, 27, 69, 0) 0 8deg, rgba(20, 27, 69, 0.78) 8deg 16deg),
+    conic-gradient(from 0deg, #ff5d5d, #ff9f1c, #ffd23f, #14b89a, #3d8bff, #9b5de5, #ff5d5d);
+  animation-duration: 4s;
+}
+.draw-show.tier-2 .show-title {
+  color: #fff; font-size: 38px; letter-spacing: 2px;
+  text-shadow: 0 0 14px #ffd23f, 0 0 28px #ff4d8d, 3px 3px 0 var(--ink);
+  animation: beat 0.24s ease-in-out infinite alternate;
+}
+.draw-show.tier-2 .show-hint { color: #dfe4ff; }
+.draw-show.tier-2 .show-canvas { filter: drop-shadow(0 0 16px rgba(255, 255, 255, 0.85)); animation: jitter 0.16s linear infinite; }
+/* 虹は、出る直前に一瞬静まる(溜め) */
+.draw-show.hush { background-color: #080b22; }
+.draw-show.hush::before { animation-play-state: paused; opacity: 0.12; }
+.draw-show.hush .show-canvas { animation: none; filter: brightness(0.55); }
+.draw-show.hush .show-title { animation: none; text-shadow: none; color: #8f97c9; }
+/* 番号が出た瞬間の光 */
+.draw-show.tier-1.revealed::after, .draw-show.tier-2.revealed::after {
+  content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; background: #fff; animation: flash 0.7s ease-out forwards;
+}
+.draw-show.tier-1.revealed::after { background: #fff3c4; }
+.draw-show.revealed .show-canvas { animation: none; }
+
+/* ---- 自分がリーチになったときの合図(画面を横切る帯) ---- */
+.cutin {
+  position: fixed; left: 0; right: 0; top: 36%; z-index: 22; height: 116px; overflow: hidden; pointer-events: none;
+  display: grid; place-items: center;
+  background: linear-gradient(90deg, rgba(255, 210, 63, 0), var(--sun) 14%, var(--sun) 86%, rgba(255, 210, 63, 0));
+  border-top: 5px solid var(--ink); border-bottom: 5px solid var(--ink);
+  animation: cutin-band 1.7s ease both;
+}
+.cutin-text {
+  font-size: clamp(46px, 16vw, 100px); font-weight: 800; white-space: nowrap; color: var(--pink);
+  -webkit-text-stroke: 9px var(--ink); paint-order: stroke fill; text-shadow: 5px 5px 0 var(--ink);
+  animation: cutin-text 1.7s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+@keyframes cutin-band {
+  0% { transform: scaleY(0); opacity: 0; } 12% { transform: scaleY(1); opacity: 1; } 84% { opacity: 1; } 100% { opacity: 0; }
+}
+@keyframes cutin-text {
+  0% { transform: translateX(110vw) skewX(-12deg); } 20% { transform: translateX(2vw) skewX(-12deg); }
+  78% { transform: translateX(-2vw) skewX(-12deg); } 100% { transform: translateX(-130vw) skewX(-12deg); }
+}
+
+/* ---- ビンゴの大きい祝い ---- */
+.celebrate.rich { background: rgba(20, 27, 69, 0.9); align-content: center; gap: 4px; }
+.celebrate-rays {
+  position: absolute; left: 50%; top: 50%; width: 220vmax; height: 220vmax; margin: -110vmax 0 0 -110vmax;
+  background: repeating-conic-gradient(from 0deg, rgba(255, 210, 63, 0) 0 10deg, rgba(255, 210, 63, 0.5) 10deg 20deg);
+  animation: spin 10s linear infinite;
+}
+.celebrate.rich .celebrate-text {
+  position: relative; color: var(--sun); -webkit-text-stroke: 10px var(--ink);
+  text-shadow: 0 0 30px #fff, 6px 6px 0 var(--ink);
+  animation: cheer 0.7s cubic-bezier(0.2, 1.7, 0.4, 1), beat 0.5s 0.7s ease-in-out infinite alternate;
+}
+.celebrate-rank {
+  position: relative; font-size: clamp(40px, 13vw, 92px); font-weight: 800; color: #fff;
+  -webkit-text-stroke: 7px var(--ink); paint-order: stroke fill;
+  animation: cheer 0.6s 0.45s cubic-bezier(0.2, 1.7, 0.4, 1) both;
+}
+.celebrate.rich::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; background: #fff; animation: flash 0.8s ease-out forwards;
+}
+.celebrate.rich .confetti { width: 12px; height: 20px; }
+
+/* ---- カードが届いたときの開封 ---- */
+.pack {
+  position: fixed; inset: 0; z-index: 24; overflow: hidden; cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px;
+  background: rgba(20, 27, 69, 0.92); color: #fff;
+}
+.pack .show-hint { color: #dfe4ff; }
+.pack-stage { position: relative; width: 220px; height: 270px; }
+.pack-bag {
+  position: absolute; inset: 24px 36px; border-radius: 14px; border: 4px solid var(--ink);
+  display: grid; place-content: center; justify-items: center; gap: 6px;
+  background: linear-gradient(135deg, #ff4d8d, #ffd23f 48%, #3d8bff);
+  box-shadow: 0 0 44px rgba(255, 210, 63, 0.95);
+  animation: pack-in 0.55s cubic-bezier(0.2, 1.5, 0.4, 1) both, jitter 0.12s 0.55s 4 linear, pack-burst 0.35s 1.05s ease-in forwards;
+}
+.pack-logo { font-size: 32px; font-weight: 800; letter-spacing: 2px; color: #fff; -webkit-text-stroke: 6px var(--ink); paint-order: stroke fill; }
+.pack-sub { font-size: 11px; font-weight: 800; color: var(--ink); background: #fff; border: 2px solid var(--ink); border-radius: 999px; padding: 0 8px; }
+.pack-cards { position: absolute; inset: 0; }
+.pack-card {
+  position: absolute; left: 50%; top: 50%; width: 66px; height: 86px; margin: -43px 0 0 -33px;
+  border-radius: 8px; border: 3px solid var(--ink);
+  background: linear-gradient(#ff5d5d 0 18%, #fff 18%), #fff;
+  box-shadow: 3px 3px 0 var(--ink); opacity: 0;
+  animation: pack-fly 0.7s 1.15s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+.pc-0 { --dx: 0px; --dy: -6px; --r: 0deg; z-index: 3; }
+.pc-1 { --dx: -62px; --dy: 8px; --r: -14deg; z-index: 2; }
+.pc-2 { --dx: 62px; --dy: 8px; --r: 14deg; z-index: 2; }
+.pc-3 { --dx: -108px; --dy: 36px; --r: -26deg; }
+.pc-4 { --dx: 108px; --dy: 36px; --r: 26deg; }
+.pc-5 { --dx: -34px; --dy: -74px; --r: -7deg; }
+.pc-6 { --dx: 34px; --dy: -74px; --r: 7deg; }
+@keyframes pack-in { 0% { transform: translateY(-80vh) rotate(-20deg); } 100% { transform: translateY(0) rotate(0); } }
+@keyframes pack-burst { 0% { transform: scale(1); opacity: 1; } 100% { transform: scale(2.4); opacity: 0; } }
+@keyframes pack-fly {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.3) rotate(0); }
+  100% { opacity: 1; transform: translate(var(--dx), var(--dy)) scale(1) rotate(var(--r)); }
+}
+.pack-text { font-size: 22px; font-weight: 800; text-align: center; animation: cheer 0.5s 1.3s cubic-bezier(0.2, 1.7, 0.4, 1) both; }
+
+/* ---- 主催者画面: ビンゴした人を大きく出す(配信に映す) ---- */
+.winner-show {
+  position: fixed; inset: 0; z-index: 26; overflow: hidden; cursor: pointer; user-select: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px;
+  background: rgba(20, 27, 69, 0.92); color: #fff; text-align: center;
+}
+.winner-show::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: #fff; animation: flash 0.8s ease-out forwards; }
+.winner-show > p { position: relative; margin: 0; }
+.winner-title {
+  font-size: clamp(60px, 16vw, 170px); font-weight: 800; line-height: 1.05; color: var(--sun);
+  -webkit-text-stroke: 10px var(--ink); paint-order: stroke fill; text-shadow: 0 0 30px #fff, 6px 6px 0 var(--ink);
+  animation: cheer 0.7s cubic-bezier(0.2, 1.7, 0.4, 1), beat 0.5s 0.7s ease-in-out infinite alternate;
+}
+.winner-names {
+  font-size: clamp(28px, 6vw, 64px); font-weight: 800; overflow-wrap: anywhere; max-width: 100%;
+  -webkit-text-stroke: 6px var(--ink); paint-order: stroke fill;
+  animation: cheer 0.6s 0.45s cubic-bezier(0.2, 1.7, 0.4, 1) both;
+}
+.winner-show .show-hint { color: #dfe4ff; }
