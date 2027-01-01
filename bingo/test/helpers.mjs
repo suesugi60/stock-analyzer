@@ -184,6 +184,8 @@ export async function fresh(server) {
   await c.next('host');
   c.send({ t: 'delay', sec: 0 });
   await c.next('host');
+  c.send({ t: 'fx', mode: 'rich' }); // 演出の派手さは、すべて消しても残る設定なので、毎回そろえる
+  await c.next('host');
   c.send({ t: 'accepting', on: true });
   const snap = await c.next('host');
   return { c, snap };

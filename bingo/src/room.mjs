@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Store } from './store.mjs';
 import {
-  LIMITS, DELAYS, MAX_NUMBER, WINNERS_SHOWN, WAITING_SHOWN, waitingNumbers, isValidToken, isValidCount, normalizeName, makeCard, analyzeCard,
+  LIMITS, DELAYS, MAX_NUMBER, WINNERS_SHOWN, WAITING_SHOWN, FX_MODES, drawTier, waitingNumbers, isValidToken, isValidCount, normalizeName, makeCard, analyzeCard,
   pickUncalled, rankWinners, cryptoRng,
 } from '../public/logic.mjs';
 
@@ -18,7 +18,7 @@ const AUTH_LOCK_MS = 5 * 60_000; // この時間、その接続元からは入�
 const PLAYER_TYPES = new Set(['request', 'cancel']);
 const HOST_TYPES = new Set([
   'accepting', 'delay', 'approve', 'approve_all', 'reject', 'draw', 'call', 'undo',
-  'block', 'unblock', 'new_round', 'reset_all',
+  'block', 'unblock', 'new_round', 'reset_all', 'fx',
 ]);
 
 const encoder = new TextEncoder();
@@ -58,6 +58,9 @@ export class BingoRoom extends DurableObject {
     this.store = new Store(ctx.storage);
     this.cardsMax = Number(env.CARDS_MAX) || LIMITS.CARDS_MAX;
     this.personMax = Number(env.PERSON_MAX) || LIMITS.PERSON_MAX; // 1人が持てる合計
+    // 演出の強さを決めるくじ。FX_ROLL を設定すると、その値に固定する(テスト用)
+    this.fxRoll = env.FX_ROLL !== undefined && env.FX_ROLL !== '' ? () => Number(env.FX_ROLL) : cryptoRng;
+    this.lastTier = null; // 最後に出した番号の演出の強さ { seq, tier }(主催者画面の演出用。休止すると消えてよい)
     this.pendingMax = Number(env.PENDING_MAX) || LIMITS.PENDING_MAX;
     this.waitingMax = Number(env.WAITING_MAX) || WAITING_SHOWN;
     // SQLite から読んだものの控え。休止すると消えるので、なければ読み直す。
@@ -104,6 +107,7 @@ export class BingoRoom extends DurableObject {
       switch (msg.t) {
         case 'accepting': return this.#setAccepting(ws, msg);
         case 'delay': return this.#setDelay(ws, msg);
+        case 'fx': return this.#setFx(ws, msg);
         case 'approve': return this.#approve(ws, msg);
         case 'approve_all': return this.#approveAll(ws);
         case 'reject': return this.#reject(ws, msg);
@@ -244,8 +248,12 @@ export class BingoRoom extends DurableObject {
       lastAge: last ? Math.max(0, Date.now() - last.at_ms) : null,
       winners: this.#shownWinners(),
       waiting: this.#waiting(),
+      fx: this.#fxMode(),
     };
   }
+
+  // 演出の派手さ(部屋全体): 'rich'(派手) / 'plain'(これまでどおり)
+  #fxMode() { return this.store.meta('fx', 'rich') === 'plain' ? 'plain' : 'rich'; }
 
   #you(player) {
     if (!player) return { name: null, blocked: false, pending: null, rejected: false, cards: [] };
@@ -303,7 +311,9 @@ export class BingoRoom extends DurableObject {
     const pub = this.#publicState();
     return {
       t: 'host', accepting: pub.accepting, delay: pub.delay, draws: pub.draws, winners: pub.winners,
-      waiting: pub.waiting,
+      waiting: pub.waiting, fx: pub.fx,
+      // 最後に出した番号の演出の強さ(その番号を出した直後だけ意味がある)
+      tier: this.lastTier && this.lastTier.seq === pub.draws.length ? this.lastTier.tier : 0,
       requests: this.store.pendingRequests(), players: this.#playerSummaries(), blocked: this.store.blockedPlayers(),
     };
   }
@@ -431,6 +441,14 @@ export class BingoRoom extends DurableObject {
     return undefined;
   }
 
+  #setFx(ws, msg) {
+    if (!FX_MODES.includes(msg.mode)) return fail(ws, 'bad_message');
+    this.store.setMeta('fx', msg.mode);
+    this.#toPlayers({ t: 'fx', mode: msg.mode });
+    this.#toHosts(this.#hostState());
+    return undefined;
+  }
+
   #setDelay(ws, msg) {
     if (!DELAYS.includes(msg.sec)) return fail(ws, 'bad_delay');
     this.store.setMeta('delay', msg.sec);
@@ -534,6 +552,11 @@ export class BingoRoom extends DurableObject {
     called.add(n);
     const hits = this.#cards().filter((card) =>
       card.bingo_at === null && card.numbers.includes(n) && analyzeCard(card.numbers, called).lines > 0);
+    // 番号が出る前の演出の強さ。この番号を出す前の様子(ビンゴの数・リーチの人がいたか)と、ビンゴが出るかで決める
+    const tier = this.#fxMode() === 'rich'
+      ? drawTier({ bingo: hits.length > 0, winnersBefore: this.#winners().length, waiting: this.#waiting().total > 0 }, this.fxRoll)
+      : 0;
+    this.lastTier = { seq, tier };
 
     this.store.atomic(() => {
       this.store.addDraw(seq, n, atMs);
@@ -545,7 +568,7 @@ export class BingoRoom extends DurableObject {
     this.#refreshWaiting();
 
     this.#toPlayers({
-      t: 'draw', n, seq, winners: this.#shownWinners().filter((w) => w.at === seq), waiting: this.#waiting(),
+      t: 'draw', n, seq, tier, winners: this.#shownWinners().filter((w) => w.at === seq), waiting: this.#waiting(),
     });
     this.#toHosts(this.#hostState());
     return undefined;

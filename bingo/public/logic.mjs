@@ -69,6 +69,27 @@ export function waitingNumbers(numbers, called) {
   return [...waits].sort((a, b) => a - b);
 }
 
+// ---- 番号が出る前の演出の強さ ----
+// 0: ふつう / 1: 金 / 2: 虹。強い演出ほどビンゴが出やすいが、確定ではない(予告なしのビンゴも、何も起きない金・虹もある)。
+// - 上位(TOP_RANKS 位以内)がまだ空いている間のビンゴがいちばん強い
+// - ビンゴが QUIET_AFTER 枚出たあとは、ふつうに戻す(人数が多いと毎回ビンゴが出るので、毎回光ると意味が無くなる)
+// - はずれ(何も起きない金・虹)は、リーチの人がいるとき = ビンゴがありえたときだけ
+export const FX_MODES = Object.freeze(['rich', 'plain']); // 部屋全体の設定: 派手 / これまでどおり
+const TOP_RANKS = 3;
+const QUIET_AFTER = 10;
+export function drawTier({ bingo, winnersBefore, waiting }, rng) {
+  if (winnersBefore >= QUIET_AFTER) return 0;
+  const top = winnersBefore < TOP_RANKS;
+  const r = rng();
+  if (bingo) {
+    if (top) return r < 0.7 ? 2 : r < 0.95 ? 1 : 0;
+    return r < 0.5 ? 1 : 0;
+  }
+  if (!waiting) return 0;
+  if (top) return r < 0.04 ? 2 : r < 0.16 ? 1 : 0;
+  return r < 0.08 ? 1 : 0;
+}
+
 // カード 1 枚の状態(絞り込み・色分け用)。a は analyzeCard の結果。
 export function cardState(a) {
   if (a.lines > 0) return 'bingo';
