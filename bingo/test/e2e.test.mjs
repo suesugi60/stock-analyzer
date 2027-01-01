@@ -1706,7 +1706,8 @@ test('枚数: 申請できる枚数は残りに合わせて変わる。合計100
   assert.equal(await page.locator('#minis .mini').count(), 100);
   assert.equal(await page.locator('#more-btn').isVisible(), false);
   // 番号がたくさん出て、待ち番号が多くなっても、並べるのは 12 個まで(残りは「ほか◯個」)
-  for (let n = 1; n <= 40; n++) await call(host, n);
+  // 各列から 8 個ずつ出す(1 列を全部出すと、全員のカードがその列でビンゴして、待ち番号が無くなる)
+  for (const start of [1, 16, 31, 46, 61]) for (let n = start; n < start + 8; n++) await call(host, n);
   await page.locator('#drawn-count', { hasText: '40個目' }).waitFor();
   const balls = await page.locator('#my-waits-list .ball').count();
   assert.ok(balls >= 1 && balls <= 12, `待ち番号の玉 ${balls} 個`);
