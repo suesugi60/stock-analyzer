@@ -90,6 +90,20 @@ export function drawTier({ bingo, winnersBefore, waiting }, rng) {
   return r < 0.08 ? 1 : 0;
 }
 
+// ---- カードをたくさん持つ人に、演出を出しすぎない ----
+// 100 枚持っていると、中盤からは番号のたびにどれかがリーチになり、後半は番号のたびにどれかがビンゴする。
+export const FEW_CARDS = 10; // これ以下なら「少ない」(リスナー画面が、大きい表示で始める枚数と同じ)
+
+// リーチの合図を出すか。fresh: 新しくリーチになったカードがある / hadReach: その前からリーチのカードがあった / cards: 持っている枚数
+export function showReachBanner({ fresh, hadReach, cards }) {
+  return !!fresh && (!hadReach || cards <= FEW_CARDS);
+}
+
+// ビンゴを大きく祝うか(それ以外は、短い祝い)。first: 自分の最初のビンゴ / rank: 順位(分からなければ null)/ cards: 持っている枚数
+export function bigCelebration({ first, rank, cards }) {
+  return !!first || (rank !== null && rank !== undefined && rank <= 3) || cards <= FEW_CARDS;
+}
+
 // カード 1 枚の状態(絞り込み・色分け用)。a は analyzeCard の結果。
 export function cardState(a) {
   if (a.lines > 0) return 'bingo';

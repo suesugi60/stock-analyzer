@@ -97,6 +97,7 @@ function onMessage(msg) {
       snap = msg;
       let show = Promise.resolve();
       if (before !== null && msg.draws.length === before + 1) {
+        hideWinners(); // 前の番号の発表が出たままだと、抽選機がその下に隠れる
         // 新しい番号が1つ出た。ランダムに引いたとき(と、別の端末で出たとき)は抽選機を見せる。
         // 抽選機を見せないとき(盤面から押した・演出オフ・動きを減らす設定)も、音がオンなら決定音だけは鳴らす。
         if (!manualCall && fxOn && canAnimate()) {

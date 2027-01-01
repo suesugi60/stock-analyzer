@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   FREE, LINES, makeCard, analyzeCard, pickUncalled, normalizeName,
   isValidCount, isValidToken, rankWinners, seededRng, cryptoRng, LIMITS, DELAYS, MAX_NUMBER, WINNERS_SHOWN,
-  WAITING_SHOWN, waitingNumbers, summarizeCards, cardState, drawTier,
+  WAITING_SHOWN, waitingNumbers, summarizeCards, cardState, drawTier, showReachBanner, bigCelebration,
 } from '../public/logic.mjs';
 
 test('定数: 上限と遅れの選択肢', () => {
@@ -216,4 +216,24 @@ test('drawTier: 虹が出たら、たいていビンゴが出る(確定ではな
   }
   const rate = rainbowHit / rainbow;
   assert.ok(rate > 0.6 && rate < 0.9, `虹のあとにビンゴが出る割合 ${rate.toFixed(2)}`);
+});
+
+// ---- カードをたくさん持つ人に、演出を出しすぎない ----
+
+test('showReachBanner: リーチの合図は、最初のリーチでは必ず。そのあとは、カードが少ない人だけ', () => {
+  assert.equal(showReachBanner({ fresh: true, hadReach: false, cards: 100 }), true);  // 最初のリーチ
+  assert.equal(showReachBanner({ fresh: true, hadReach: true, cards: 100 }), false);  // 100 枚だと、ほぼ毎回だれかがリーチになる
+  assert.equal(showReachBanner({ fresh: true, hadReach: true, cards: 11 }), false);
+  assert.equal(showReachBanner({ fresh: true, hadReach: true, cards: 10 }), true);
+  assert.equal(showReachBanner({ fresh: true, hadReach: true, cards: 1 }), true);
+  assert.equal(showReachBanner({ fresh: false, hadReach: false, cards: 1 }), false);   // 新しいリーチが無ければ出さない
+});
+
+test('bigCelebration: 大きい祝いは、自分の最初のビンゴ・3 位以内・カードが少ない人。それ以外は短い祝い', () => {
+  assert.equal(bigCelebration({ first: true, rank: 40, cards: 100 }), true);
+  assert.equal(bigCelebration({ first: false, rank: 3, cards: 100 }), true);
+  assert.equal(bigCelebration({ first: false, rank: 4, cards: 100 }), false);  // 後半は番号のたびにビンゴするので、毎回は長く祝わない
+  assert.equal(bigCelebration({ first: false, rank: null, cards: 100 }), false);
+  assert.equal(bigCelebration({ first: false, rank: 40, cards: 10 }), true);
+  assert.equal(bigCelebration({ first: false, rank: null, cards: 11 }), false);
 });

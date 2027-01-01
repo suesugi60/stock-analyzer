@@ -657,6 +657,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 
 /* ==== 派手な演出(部屋の設定が「派手」のとき) ==== */
 
+/* 回る光は、回っても画面の隅まで覆える大きさ(長辺の約 1.5 倍)にとどめる。大きすぎると、スマホで重くなる */
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes flash { 0% { opacity: 0.95; } 100% { opacity: 0; } }
 @keyframes beat { from { transform: scale(1); } to { transform: scale(1.12); } }
@@ -670,7 +671,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 .draw-show.tier-1 > *, .draw-show.tier-2 > * { position: relative; z-index: 1; }
 .draw-show.tier-1 { background-color: #fff0b3; }
 .draw-show.tier-1::before, .draw-show.tier-2::before {
-  content: ""; position: absolute; left: 50%; top: 45%; width: 220vmax; height: 220vmax; margin: -110vmax 0 0 -110vmax;
+  content: ""; position: absolute; left: 50%; top: 45%; width: 152vmax; height: 152vmax; margin: -76vmax 0 0 -76vmax;
   animation: spin 9s linear infinite;
 }
 .draw-show.tier-1::before { background: repeating-conic-gradient(from 0deg, rgba(255, 184, 0, 0) 0 9deg, rgba(255, 184, 0, 0.45) 9deg 18deg); }
@@ -725,7 +726,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 /* ---- ビンゴの大きい祝い ---- */
 .celebrate.rich { background: rgba(20, 27, 69, 0.9); align-content: center; gap: 4px; }
 .celebrate-rays {
-  position: absolute; left: 50%; top: 50%; width: 220vmax; height: 220vmax; margin: -110vmax 0 0 -110vmax;
+  position: absolute; left: 50%; top: 50%; width: 152vmax; height: 152vmax; margin: -76vmax 0 0 -76vmax;
   background: repeating-conic-gradient(from 0deg, rgba(255, 210, 63, 0) 0 10deg, rgba(255, 210, 63, 0.5) 10deg 20deg);
   animation: spin 10s linear infinite;
 }

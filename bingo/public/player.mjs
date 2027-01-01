@@ -1,6 +1,9 @@
 // リスナー画面。
 import { connect } from './net.mjs';
-import { analyzeCard, cardState, summarizeCards, normalizeName, isValidCount, isValidToken, LIMITS, WINNERS_SHOWN } from './logic.mjs';
+import {
+  analyzeCard, cardState, summarizeCards, normalizeName, isValidCount, isValidToken, LIMITS, WINNERS_SHOWN,
+  FEW_CARDS, showReachBanner, bigCelebration,
+} from './logic.mjs';
 import { el, clear, renderBall, renderCard, renderMini, renderWinners, renderWaiting, toast, confirmDialog, letterOf } from './view.mjs';
 import { playDraw, cancelDraw, canAnimate, reducedMotion } from './draw-show.mjs';
 import { createDrawSound } from './draw-sound.mjs';
@@ -46,7 +49,7 @@ const state = {
 };
 
 // ---- 複数枚を持つ人向けの見せ方 ----
-const BIG_VIEW_MAX = 10;   // これより多く持っていると、最初は小さく並べた一覧で見せる
+const BIG_VIEW_MAX = FEW_CARDS; // これより多く持っていると、最初は小さく並べた一覧で見せる
 const FILTERS = [['all', 'すべて'], ['bingo', 'ビンゴ'], ['reach', 'リーチ'], ['near', 'あと2つ']];
 const WAITS_SHOWN = 12;    // 「出ればビンゴになる番号」に並べる数(待っているカードが多い順)。残りは「ほか◯個」
 let cardView = null;       // 'big'(大きく) | 'mini'(一覧)。null は、まだ決めていない(最初の枚数で決める)
@@ -492,7 +495,10 @@ function render() {
       if (knownBingo.has(no)) continue;
       // 順位 = それより前の番号でビンゴした枚数 + 1(同じ番号でのビンゴは同じ順位)。一覧に入りきらないほど後なら出さない
       const earlier = state.winners.filter((w) => w.at < state.shown).length;
-      celebrate(rich ? { rank: earlier < WINNERS_SHOWN ? earlier + 1 : null } : null);
+      const rank = earlier < WINNERS_SHOWN ? earlier + 1 : null;
+      // 大きく祝うのは、自分の最初のビンゴ・3 位以内・カードが少ない人。たくさん持つ人の後半のビンゴは、短く祝う
+      const big = rich && bigCelebration({ first: knownBingo.size === 0, rank, cards: you.cards.length });
+      celebrate(big ? { rank } : null);
       celebrated = true;
       break;
     }
@@ -503,7 +509,10 @@ function render() {
   const reachNow = new Set(analyzed.filter((x) => x.group === 'reach').map((x) => x.card.no));
   if (state.ready) {
     if (rich && !celebrated && knownReach !== null && state.shown > fxShown) {
-      for (const no of reachNow) if (!knownReach.has(no)) { showCutin('リーチ!'); break; }
+      // たくさん持つ人は番号のたびにどれかがリーチになるので、合図は最初のリーチだけ
+      let fresh = false;
+      for (const no of reachNow) if (!knownReach.has(no)) { fresh = true; break; }
+      if (showReachBanner({ fresh, hadReach: knownReach.size > 0, cards: you.cards.length })) showCutin('リーチ!');
     }
     knownReach = reachNow;
     fxShown = state.shown;
