@@ -68,6 +68,7 @@ const ERROR_TEXT = {
   not_found: 'その申請や参加者は、もうありません',
   cards_full: `カードの上限(${LIMITS.CARDS_MAX.toLocaleString()}枚)を超えるため許可できません`,
   bad_count: `枚数は1〜${LIMITS.COUNT_MAX}枚です`,
+  person_full: `1人が持てるのは合計${LIMITS.PERSON_MAX}枚までです。枚数を減らして許可してください`,
   already_called: 'その番号はもう出ています',
   all_called: '75個すべて出ました',
   nothing_to_undo: '取り消す番号がありません',
@@ -409,7 +410,10 @@ dom.requests.addEventListener('click', async (event) => {
   if (!req) return;
   const count = editedCounts.get(id) ?? req.count;
   if (button.classList.contains('req-minus') || button.classList.contains('req-plus')) {
-    const next = Math.min(LIMITS.COUNT_MAX, Math.max(1, count + (button.classList.contains('req-plus') ? 1 : -1)));
+    // 増やせるのは、その人の合計が上限になるところまで
+    const held = (snap.players.find((p) => p.pid === req.pid) || { cards: 0 }).cards;
+    const most = Math.max(1, Math.min(LIMITS.COUNT_MAX, LIMITS.PERSON_MAX - held));
+    const next = Math.min(most, Math.max(1, count + (button.classList.contains('req-plus') ? 1 : -1)));
     editedCounts.set(id, next);
     row.querySelector('.req-count').textContent = String(next);
   } else if (button.classList.contains('approve') || button.classList.contains('reject')) {

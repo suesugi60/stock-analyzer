@@ -194,7 +194,7 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 
 /* ---- カード ---- */
 
-.summary { font-size: 17px; font-weight: 800; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.summary { font-size: 17px; font-weight: 800; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; min-height: 32px; } /* 札(リーチ など)が付いても高さを変えない */
 .summary-name { max-width: 100%; }
 .chip {
   display: inline-block;
@@ -207,6 +207,54 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px s
 }
 .chip-bingo { background: var(--pink); color: #fff; }
 .chip-reach { background: var(--sun); }
+
+.chip-near { background: #e6f0ff; }
+
+/* 自分の状況のまとめ(いまの番号が何枚に入ったか・出ればビンゴになる番号)。高さを決めておき、中身が変わっても下のカードを動かさない。 */
+.my-status { background: var(--panel); border: 2px solid var(--ink); border-radius: 14px; padding: 10px 12px; margin-bottom: 12px; }
+.my-last { font-size: 14px; font-weight: 800; min-height: 1.7em; }
+.my-waits { margin-top: 6px; }
+.my-waits-label { display: block; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
+.my-waits-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 42px; }
+.my-waits-list .note { margin: 0; }
+.wait-item { display: inline-flex; align-items: center; gap: 3px; }
+.wait-count { font-size: 12px; font-weight: 800; color: var(--ink-soft); }
+
+/* カードの見せ方(一覧 / 大きく)と絞り込み */
+.card-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.card-tools[hidden] { display: none; }
+.seg { display: inline-flex; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; background: var(--panel); }
+.seg-btn, .filter-btn { appearance: none; font: inherit; font-size: 13px; font-weight: 800; color: var(--ink); cursor: pointer; }
+.seg-btn { border: 0; background: transparent; padding: 6px 14px; min-height: 36px; }
+.seg-btn[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-btn { border: 2px solid var(--ink); border-radius: 999px; background: var(--panel); padding: 4px 10px; min-height: 36px; white-space: nowrap; }
+.filter-btn[aria-pressed="true"] { background: var(--sun); }
+.cards-empty { margin: 0 0 12px; }
+
+/* 小さく並べたカード(一覧)。数字は出さず、開いたマスを点で見せる。押すと大きく開く。 */
+.minis { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); }
+.minis[hidden], .cards[hidden] { display: none; }
+.mini {
+  appearance: none; font: inherit; color: var(--ink); cursor: pointer; text-align: left;
+  display: block; min-width: 0; padding: 5px;
+  background: var(--panel); border: 2px solid var(--ink); border-radius: 12px;
+}
+.mini-head { display: flex; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 4px; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.mini-badge { font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 999px; border: 1.5px solid var(--ink); background: #f1f3fb; }
+.mini-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.mini-grid i { aspect-ratio: 1; border-radius: 3px; background: #e6e9f5; }
+.mini-grid i.marked { background: var(--ink); }
+.mini-grid i.line { background: var(--pink); }
+.mini-grid i.wait { background: #fff; box-shadow: inset 0 0 0 2px var(--pink); }
+.mini.near { background: #f3f8ff; }
+.mini.reach { background: #fffbe6; }
+.mini.reach .mini-badge { background: var(--sun); }
+.mini.bingo { background: #fff0f6; }
+.mini.bingo .mini-badge { background: var(--pink); color: #fff; }
+.mini.hit { box-shadow: 0 0 0 3px var(--col-g); }
+.card-view-box { max-width: 420px; padding: 14px; }
+.card-view-box .card { box-shadow: none; margin-bottom: 12px; }
 
 .cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 

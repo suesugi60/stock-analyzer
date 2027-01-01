@@ -3,7 +3,8 @@
 
 export const FREE = 0;
 export const MAX_NUMBER = 75;
-export const LIMITS = Object.freeze({ NAME_MAX: 20, COUNT_MAX: 50, CARDS_MAX: 5000, PENDING_MAX: 1000 });
+// COUNT_MAX: 1回の申請・許可の枚数。PERSON_MAX: 1人が持てる合計。CARDS_MAX: 部屋全体。PENDING_MAX: 許可待ちの申請の数。
+export const LIMITS = Object.freeze({ NAME_MAX: 20, COUNT_MAX: 100, PERSON_MAX: 100, CARDS_MAX: 5000, PENDING_MAX: 1000 });
 export const DELAYS = Object.freeze([0, 3, 5, 8, 10, 15, 20, 30]);
 // ビンゴの一覧に出すのは先着この枚数まで(長いゲームでは一覧が数千件になるため)
 export const WINNERS_SHOWN = 100;
@@ -66,6 +67,37 @@ export function waitingNumbers(numbers, called) {
     if (count === 1) waits.add(numbers[missing]);
   }
   return [...waits].sort((a, b) => a - b);
+}
+
+// カード 1 枚の状態(絞り込み・色分け用)。a は analyzeCard の結果。
+export function cardState(a) {
+  if (a.lines > 0) return 'bingo';
+  if (a.need === 1) return 'reach';
+  if (a.need === 2) return 'near';
+  return 'other';
+}
+
+// 自分のカード全体の状況(複数枚を持つ人が、ひと目で分かるように)。cards は { no, numbers }[]。
+// - bingo / reach / near: ビンゴ・リーチ・あと2つ のカードの枚数
+// - waits: 出ればビンゴになる番号と、それを待っているカードの枚数(多い順 → 小さい番号順)。ビンゴ済みのカードは数えない
+// - hits: latest(いまの番号)が入っているカードの枚数
+export function summarizeCards(cards, called, latest = null) {
+  const out = { total: 0, bingo: 0, reach: 0, near: 0, waits: [], hits: 0 };
+  if (!Array.isArray(cards)) return out;
+  const counts = new Map();
+  for (const card of cards) {
+    out.total++;
+    const state = cardState(analyzeCard(card.numbers, called));
+    if (state === 'bingo') out.bingo++;
+    else if (state === 'near') out.near++;
+    else if (state === 'reach') {
+      out.reach++;
+      for (const n of waitingNumbers(card.numbers, called)) counts.set(n, (counts.get(n) || 0) + 1);
+    }
+    if (latest !== null && card.numbers.includes(latest)) out.hits++;
+  }
+  out.waits = [...counts].map(([n, count]) => ({ n, count })).sort((x, y) => (y.count - x.count) || (x.n - y.n));
+  return out;
 }
 
 export function pickUncalled(called, rng) {

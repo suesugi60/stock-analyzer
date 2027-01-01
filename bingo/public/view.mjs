@@ -1,6 +1,6 @@
 // 画面の部品。リスナー画面と主催者画面で共用する。
 // 利用者が入力した文字列(名前)は、必ずテキストとして入れる。innerHTML は使わない。
-import { analyzeCard, FREE, LINES } from './logic.mjs';
+import { analyzeCard, cardState, FREE, LINES } from './logic.mjs';
 
 export const LETTERS = 'BINGO';
 export function letterOf(n) { return LETTERS[Math.floor((n - 1) / 15)]; }
@@ -33,6 +33,46 @@ export function renderBall(n, extraClass = '') {
   return el('span', { class: `ball col-${letter} ${extraClass}`.trim(), dataset: { letter }, text: String(n) });
 }
 
+// そろった列のマスと、リーチの列でまだ開いていないマス。
+function lineMarks(a) {
+  const inLine = new Set();
+  const waiting = new Set();
+  for (const line of LINES) {
+    const open = line.filter((i) => !a.marked[i]);
+    if (open.length === 0) line.forEach((i) => inLine.add(i));
+    else if (open.length === 1) waiting.add(open[0]);
+  }
+  return { inLine, waiting };
+}
+
+// 小さいカード(一覧用)。数字は出さず、開いたマス・そろった列・待ちのマスを点で見せる。押すと大きく開く(呼ぶ側が受け取る)。
+// latest(いまの番号)が入っているカードには印(hit)を付ける。existing を渡すと、その要素を更新する。
+export function renderMini(card, called, latest = null, existing = null) {
+  const a = analyzeCard(card.numbers, called);
+  let root = existing;
+  if (!root) {
+    root = el('button', { type: 'button', class: 'mini', dataset: { no: card.no } },
+      el('span', { class: 'mini-head' },
+        el('span', { class: 'mini-no', text: String(card.no) }),
+        el('span', { class: 'mini-badge' })),
+      el('span', { class: 'mini-grid', 'aria-hidden': 'true' }, ...card.numbers.map(() => el('i'))));
+  }
+  const { inLine, waiting } = lineMarks(a);
+  const dots = root.querySelectorAll('.mini-grid i');
+  a.marked.forEach((marked, i) => {
+    dots[i].className = (marked ? 'marked' : '') + (inLine.has(i) ? ' line' : '') + (waiting.has(i) ? ' wait' : '');
+  });
+  const state = cardState(a);
+  root.classList.toggle('bingo', state === 'bingo');
+  root.classList.toggle('reach', state === 'reach');
+  root.classList.toggle('near', state === 'near');
+  root.classList.toggle('hit', latest !== null && card.numbers.includes(latest));
+  const label = state === 'bingo' ? 'BINGO' : state === 'reach' ? 'リーチ' : `あと${a.need}`;
+  root.querySelector('.mini-badge').textContent = label;
+  root.setAttribute('aria-label', `カード${card.no} ${label}。押すと大きく開きます`);
+  return root;
+}
+
 // existing を渡すと、その要素を作り直さずに更新する(穴が開く動きを見せるため)。
 export function renderCard(card, called, existing = null) {
   const a = analyzeCard(card.numbers, called);
@@ -51,13 +91,7 @@ export function renderCard(card, called, existing = null) {
         }))));
   }
 
-  const inLine = new Set();  // そろった列のマス
-  const waiting = new Set(); // リーチの列の、まだ開いていないマス
-  for (const line of LINES) {
-    const open = line.filter((i) => !a.marked[i]);
-    if (open.length === 0) line.forEach((i) => inLine.add(i));
-    else if (open.length === 1) waiting.add(open[0]);
-  }
+  const { inLine, waiting } = lineMarks(a);
 
   const cells = root.querySelectorAll('.cell');
   a.marked.forEach((marked, i) => {

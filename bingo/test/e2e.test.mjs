@@ -51,7 +51,8 @@ async function seat(host, page, name, count, approve = count) {
   const { req } = await host.next('req_add');
   host.send({ t: 'approve', id: req.id, count: approve });
   await host.next('req_del');
-  await page.locator('#cards .card').nth(approve - 1).waitFor();
+  // 枚数が多いと、小さく並べた一覧(#minis)で出る
+  await page.locator('#cards .card, #minis .mini').nth(approve - 1).waitFor();
   return req;
 }
 
@@ -202,9 +203,9 @@ test('リスナー: 入力の誤りはその場で知らせる', async () => {
   await page.click('#request-btn');
   await page.locator('#toast', { hasText: '名前' }).waitFor();
   await page.fill('#name', 'たろう');
-  await page.fill('#count', '99');
+  await page.fill('#count', '101');
   await page.click('#request-btn');
-  await page.locator('#toast', { hasText: '50' }).waitFor();
+  await page.locator('#toast', { hasText: '100' }).waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -362,6 +363,8 @@ test('リスナー: カードが多くても横にはみ出さない', async () 
   const { c: host } = await fresh(server);
   const { page, errors } = await openPage();
   await seat(host, page, 'たろう', 30);
+  assert.equal(await page.locator('#minis .mini').count(), 30);
+  await page.click('#view-big');
   assert.equal(await page.locator('#cards .card').count(), 30);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(overflow, 0);
@@ -1680,4 +1683,167 @@ test('音(リスナー): ほかのアプリの音(配信の音など)を止め�
   assert.equal(await listener.page.evaluate(() => navigator.audioSession.type), 'ambient');
   assert.deepEqual(await listener.page.evaluate(() => window.__played), []);
   assert.deepEqual(listener.errors, []);
+});
+
+// ---- 1人100枚まで・複数枚を持つ人の見やすさ ----
+
+test('枚数: 申請できる枚数は残りに合わせて変わる。合計100枚を持つと、追加の申請は出ない', async () => {
+  const { c: host } = await fresh(server);
+  const { page, errors } = await openPage();
+  assert.ok((await page.locator('#count-label').innerText()).includes('1〜100'));
+  await seat(host, page, 'たろう', 60);
+  await page.click('#more-btn');
+  assert.ok((await page.locator('#count-label').innerText()).includes('1〜40'), await page.locator('#count-label').innerText());
+  await page.fill('#count', '41');
+  await page.click('#request-btn');
+  await page.locator('#toast', { hasText: 'あと40枚' }).waitFor();
+  await page.fill('#count', '40');
+  await page.click('#request-btn');
+  const { req } = await host.next('req_add');
+  host.send({ t: 'approve', id: req.id, count: 40 });
+  await host.next('req_del');
+  await page.locator('#summary', { hasText: '100枚(上限)' }).waitFor();
+  assert.equal(await page.locator('#minis .mini').count(), 100);
+  assert.equal(await page.locator('#more-btn').isVisible(), false);
+  // 番号がたくさん出て、待ち番号が多くなっても、並べるのは 12 個まで(残りは「ほか◯個」)
+  for (let n = 1; n <= 40; n++) await call(host, n);
+  await page.locator('#drawn-count', { hasText: '40個目' }).waitFor();
+  const balls = await page.locator('#my-waits-list .ball').count();
+  assert.ok(balls >= 1 && balls <= 12, `待ち番号の玉 ${balls} 個`);
+  if (balls === 12) assert.ok((await page.locator('#my-waits-list').innerText()).includes('ほか'));
+  assert.equal(await page.locator('#form').isVisible(), false);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('主催者: 許可する枚数は、その人の合計が100枚になるところまでしか増やせない', async () => {
+  await fresh(server);
+  const host = await openHost();
+  const listener = await openPage();
+  await listener.page.locator('#conn', { hasText: '接続中' }).waitFor();
+  await ask(listener.page, 'たろう', 99);
+  const row = reqRow(host.page, 'たろう');
+  await row.waitFor();
+  await row.locator('.req-plus').click();
+  await row.locator('.req-plus').click();
+  await row.locator('.req-plus').click();
+  assert.equal((await row.locator('.req-count').innerText()).trim(), '100');
+  await row.locator('.approve').click();
+  await listener.page.locator('#summary', { hasText: '100枚(上限)' }).waitFor();
+  assert.deepEqual([...host.errors, ...listener.errors], []);
+});
+
+test('自分の状況: ビンゴ・リーチの枚数、出ればビンゴになる番号、いまの番号が入った枚数が出る', async () => {
+  const { c: host } = await fresh(server);
+  const { page, errors } = await openPage();
+  await seat(host, page, 'たろう', 3);
+  const cards = [await readCard(page, 1), await readCard(page, 2), await readCard(page, 3)];
+  // まだ番号が出ていないときも、場所は取ってある(あとで出ても、下のカードが動かない)
+  assert.ok((await page.locator('#my-last').innerText()).includes('まだ番号は出ていません'));
+  assert.ok((await page.locator('#my-waits').innerText()).includes('リーチになると'));
+  // 「自分のカード」の枠の中での、カードの位置(まとめの高さが変わらなければ動かない)
+  const where = async () => page.evaluate(() => document.getElementById('cards').getBoundingClientRect().top - document.getElementById('mine').getBoundingClientRect().top);
+  const before = await where();
+
+  // カード1 のいちばん上の横1列を、最後の1つだけ残して開ける
+  const row = cards[0].slice(0, 5);
+  for (const n of row.slice(0, 4)) await call(host, n);
+  await page.locator('#cards .card[data-no="1"].reach').waitFor();
+  const last = row[3];
+  const hits = cards.filter((c) => c.includes(last)).length;
+  await page.locator('#my-last', { hasText: `${last}` }).waitFor();
+  assert.ok((await page.locator('#my-last').innerText()).includes(`${hits}枚に入りました`), await page.locator('#my-last').innerText());
+  await page.locator('#my-waits-list .ball', { hasText: String(row[4]) }).waitFor();
+  assert.match(await page.locator('#summary').innerText(), /リーチ\s*\d/);
+  const moved = Math.abs((await where()) - before);
+  assert.ok(moved < 0.5, `まとめの表示が変わっても、カードの位置は動かない(ずれ ${moved}px)`);
+
+  // どのカードにも無い番号が出たとき
+  const all = new Set(cards.flat());
+  const absent = Array.from({ length: 75 }, (_, i) => i + 1).find((n) => !all.has(n));
+  if (absent) {
+    await call(host, absent);
+    await page.locator('#my-last', { hasText: 'どのカードにもありません' }).waitFor();
+  }
+  // 最後の1つが出るとビンゴ。待ち番号からは消える
+  await call(host, row[4]);
+  await page.locator('#cards .card[data-no="1"].bingo').waitFor();
+  assert.match(await page.locator('#summary').innerText(), /ビンゴ\s*\d/);
+  assert.equal(await page.locator('#my-waits-list .ball', { hasText: new RegExp(`^${row[4]}$`) }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('一覧表示: 枚数が多いと小さく並べた一覧になり、大きい表示への切り替え・絞り込み・1枚を開くことができる', async () => {
+  const { c: host } = await fresh(server);
+  const { page, errors } = await openPage();
+  await seat(host, page, 'たろう', 12);
+  // 11 枚以上は、最初から一覧
+  assert.equal(await page.locator('#minis .mini').count(), 12);
+  assert.equal(await page.locator('#cards .card').count(), 0);
+  assert.equal(await page.locator('#view-mini').getAttribute('aria-pressed'), 'true');
+  // 大きい表示に切り替える
+  await page.click('#view-big');
+  assert.equal(await page.locator('#cards .card').count(), 12);
+  assert.equal(await page.locator('#minis').isVisible(), false);
+  const card1 = await readCard(page, 1);
+  await page.click('#view-mini');
+  assert.equal(await page.locator('#minis .mini').count(), 12);
+
+  // カード1 をリーチにする
+  const row = card1.slice(0, 5);
+  for (const n of row.slice(0, 4)) await call(host, n);
+  await page.locator('#minis .mini[data-no="1"].reach').waitFor();
+  // いまの番号が入ったカードには印が付く
+  assert.ok(await page.locator('#minis .mini[data-no="1"]').evaluate((el) => el.classList.contains('hit')));
+  // リーチのカードは先頭に来る
+  assert.equal(await page.locator('#minis .mini').first().getAttribute('data-no'), '1');
+
+  // 絞り込み: リーチだけ
+  await page.click('#filters [data-filter="reach"]');
+  const shown = await page.locator('#minis .mini').evaluateAll((els) => els.map((e) => [e.dataset.no, e.classList.contains('reach')]));
+  assert.ok(shown.length >= 1 && shown.length < 12, JSON.stringify(shown));
+  assert.ok(shown.every(([, reach]) => reach), JSON.stringify(shown));
+  assert.ok(shown.some(([no]) => no === '1'));
+  // 当てはまるカードが無い絞り込み
+  await page.click('#filters [data-filter="bingo"]');
+  assert.equal(await page.locator('#minis .mini').count(), 0);
+  await page.locator('#cards-empty').waitFor({ state: 'visible' });
+  await page.click('#filters [data-filter="all"]');
+  assert.equal(await page.locator('#minis .mini').count(), 12);
+
+  // 1 枚を押すと、そのカードが大きく開く
+  await page.click('#minis .mini[data-no="1"]');
+  await page.locator('#card-view').waitFor({ state: 'visible' });
+  const opened = await page.locator('#card-view .card .cell').allTextContents();
+  assert.deepEqual(opened.map((t) => (t.trim() === 'FREE' ? 0 : Number(t.trim()))), card1);
+  assert.equal(await page.locator('#card-view .card .cell.marked').count(), 5); // 開けた 4 つ + FREE
+  // 開いている間に番号が出ても、開いたカードに反映される
+  await call(host, row[4]);
+  await page.locator('#card-view .card.bingo').waitFor();
+  await page.click('#card-view-close');
+  await page.locator('#card-view').waitFor({ state: 'hidden' });
+  await page.locator('#minis .mini[data-no="1"].bingo').waitFor();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(overflow, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('一覧表示: 10 枚までは、これまでどおり大きい表示で始まる。1 枚だけのときは切り替えを出さない', async () => {
+  const { c: host } = await fresh(server);
+  const { page, errors } = await openPage();
+  await seat(host, page, 'たろう', 1);
+  assert.equal(await page.locator('#cards .card').count(), 1);
+  assert.equal(await page.locator('#card-tools').isVisible(), false);
+  await page.click('#more-btn');
+  await page.fill('#count', '9');
+  await page.click('#request-btn');
+  const { req } = await host.next('req_add');
+  host.send({ t: 'approve', id: req.id, count: 9 });
+  await host.next('req_del');
+  await page.locator('#cards .card').nth(9).waitFor();
+  assert.equal(await page.locator('#card-tools').isVisible(), true);
+  assert.equal(await page.locator('#view-big').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#minis .mini').count(), 0);
+  assert.deepEqual(errors, []);
 });

@@ -1,7 +1,7 @@
 // リスナー画面。
 import { connect } from './net.mjs';
-import { analyzeCard, normalizeName, isValidCount, isValidToken, LIMITS, WINNERS_SHOWN } from './logic.mjs';
-import { el, clear, renderBall, renderCard, renderWinners, renderWaiting, toast, confirmDialog } from './view.mjs';
+import { analyzeCard, cardState, summarizeCards, normalizeName, isValidCount, isValidToken, LIMITS, WINNERS_SHOWN } from './logic.mjs';
+import { el, clear, renderBall, renderCard, renderMini, renderWinners, renderWaiting, toast, confirmDialog, letterOf } from './view.mjs';
 import { playDraw, cancelDraw, canAnimate } from './draw-show.mjs';
 import { createDrawSound } from './draw-sound.mjs';
 
@@ -18,7 +18,9 @@ const dom = {
   waitingBox: $('waiting-box'), waitingList: $('waiting-list'), waitingNote: $('waiting-note'),
   historyBox: $('history-box'), history: $('history'),
   copyLink: $('copy-link'), linkText: $('link-text'), celebrate: $('celebrate'),
-  soundToggle: $('sound-toggle'), soundHint: $('sound-hint'),
+  soundToggle: $('sound-toggle'), soundHint: $('sound-hint'), countLabel: $('count-label'),
+  myLast: $('my-last'), myWaitsList: $('my-waits-list'), cardTools: $('card-tools'), viewMini: $('view-mini'), viewBig: $('view-big'),
+  filters: $('filters'), cardsEmpty: $('cards-empty'), minis: $('minis'), cardView: $('card-view'), cardViewBody: $('card-view-body'),
 };
 
 // 抽選の音。開くたびに必ずオンで始める(保存しない)。ほかのアプリの音は止めず、端末の消音(マナーモード)には従う。
@@ -40,6 +42,17 @@ const state = {
   moreOpen: false,   // 「追加で申請する」を開いているか
   sending: false,    // 申請・取り消しの返事を待っているか
 };
+
+// ---- 複数枚を持つ人向けの見せ方 ----
+const BIG_VIEW_MAX = 10;   // これより多く持っていると、最初は小さく並べた一覧で見せる
+const FILTERS = [['all', 'すべて'], ['bingo', 'ビンゴ'], ['reach', 'リーチ'], ['near', 'あと2つ']];
+const WAITS_SHOWN = 12;    // 「出ればビンゴになる番号」に並べる数(待っているカードが多い順)。残りは「ほか◯個」
+let cardView = null;       // 'big'(大きく) | 'mini'(一覧)。null は、まだ決めていない(最初の枚数で決める)
+let cardFilter = 'all';    // 絞り込み
+let openNo = null;         // 一覧から押して、大きく開いているカードの番号
+let openNode = null;       // その要素
+const miniNodes = new Map(); // カード番号 → 小さいカードの要素
+let lastWaitsKey = '';
 
 let token = null;
 let net = null;
@@ -160,6 +173,7 @@ const ERROR_TEXT = {
   already_pending: 'すでに申請中です',
   bad_name: '名前は1〜20文字で入れてください',
   bad_count: `枚数は1〜${LIMITS.COUNT_MAX}枚で入れてください`,
+  person_full: `1人が持てるのは合計${LIMITS.PERSON_MAX}枚までです`,
   blocked: '申請できません',
   busy: '混み合っています。少し待ってからもう一度お試しください',
   no_pending: '取り消せる申請がありません',
@@ -304,7 +318,8 @@ function render() {
   dom.historyBox.hidden = state.shown === 0;
 
   // 申請まわり
-  const canAsk = state.ready && !you.blocked && you.pending === null;
+  const most = countMax(); // あと何枚まで申請できるか
+  const canAsk = state.ready && !you.blocked && you.pending === null && most > 0;
   const showForm = canAsk && (!hasCards || state.moreOpen);
   let status = '';
   if (!state.ready) status = '接続しています…';
@@ -319,6 +334,9 @@ function render() {
   dom.status.hidden = status === '';
 
   dom.form.hidden = !showForm;
+  dom.countLabel.textContent = `ほしい枚数(1〜${Math.max(1, most)})`;
+  dom.count.max = String(Math.max(1, most));
+  if (showForm && Number(dom.count.value) > most && document.activeElement !== dom.count) dom.count.value = String(Math.max(1, most));
   dom.nameRow.hidden = hasCards; // カードを持ったら名前は変えられない
   if (!hasCards && you.name && dom.name.value === '' && document.activeElement !== dom.name) dom.name.value = you.name;
   dom.requestBtn.disabled = !state.online || !state.accepting || state.sending;
@@ -339,31 +357,105 @@ function render() {
   const analyzed = you.cards.map((card) => {
     const a = analyzeCard(card.numbers, called);
     if (a.lines > 0) nowBingo.add(card.no);
-    return { card, a };
+    return { card, a, group: cardState(a) };
   });
   // ビンゴ → あと少しの順 → 配られた順
   analyzed.sort((x, y) => (x.a.need - y.a.need) || (x.card.no - y.card.no));
+
+  // 見せ方: 枚数が多ければ最初は一覧。カードが無くなったら(すべてリセットなど)決め直す
+  if (!hasCards) { cardView = null; cardFilter = 'all'; openNo = null; }
+  else if (cardView === null) cardView = you.cards.length > BIG_VIEW_MAX ? 'mini' : 'big';
+  const visible = analyzed.filter((x) => cardFilter === 'all' || x.group === cardFilter);
+  const same = (node, card) => node.dataset.numbers === card.numbers.join(',');
+
+  // 大きい表示
   const keep = new Set();
-  for (const { card } of analyzed) {
-    keep.add(card.no);
-    let node = cardNodes.get(card.no);
-    // 別のカードに入れ替わっていたら作り直す(すべてリセットのあとなど)
-    if (node && node.dataset.numbers !== card.numbers.join(',')) { node.remove(); node = null; }
-    const fresh = renderCard(card, called, node || null);
-    fresh.dataset.numbers = card.numbers.join(',');
-    cardNodes.set(card.no, fresh);
-    dom.cards.appendChild(fresh); // 並べ替えも兼ねる
+  if (cardView === 'big') {
+    for (const { card } of visible) {
+      keep.add(card.no);
+      let node = cardNodes.get(card.no);
+      // 別のカードに入れ替わっていたら作り直す(すべてリセットのあとなど)
+      if (node && !same(node, card)) { node.remove(); node = null; }
+      const fresh = renderCard(card, called, node || null);
+      fresh.dataset.numbers = card.numbers.join(',');
+      cardNodes.set(card.no, fresh);
+      dom.cards.appendChild(fresh); // 並べ替えも兼ねる
+    }
   }
   for (const [no, node] of cardNodes) if (!keep.has(no)) { node.remove(); cardNodes.delete(no); }
 
+  // 一覧(小さいカード)
+  const keepMini = new Set();
+  if (cardView === 'mini') {
+    for (const { card } of visible) {
+      keepMini.add(card.no);
+      let node = miniNodes.get(card.no);
+      if (node && !same(node, card)) { node.remove(); node = null; }
+      const fresh = renderMini(card, called, latest, node || null);
+      fresh.dataset.numbers = card.numbers.join(',');
+      miniNodes.set(card.no, fresh);
+      dom.minis.appendChild(fresh);
+    }
+  }
+  for (const [no, node] of miniNodes) if (!keepMini.has(no)) { node.remove(); miniNodes.delete(no); }
+  dom.cards.hidden = cardView !== 'big';
+  dom.minis.hidden = cardView !== 'mini';
+  dom.cardsEmpty.hidden = !(hasCards && visible.length === 0);
+
+  // 一覧から押して開いたカード
+  const opened = openNo === null ? null : you.cards.find((c) => c.no === openNo) || null;
+  if (!opened) { openNo = null; openNode = null; clear(dom.cardViewBody); dom.cardView.hidden = true; }
+  else {
+    if (openNode && (Number(openNode.dataset.no) !== opened.no || !same(openNode, opened))) { openNode.remove(); openNode = null; }
+    openNode = renderCard(opened, called, openNode);
+    openNode.dataset.numbers = opened.numbers.join(',');
+    if (openNode.parentNode !== dom.cardViewBody) { clear(dom.cardViewBody); dom.cardViewBody.appendChild(openNode); }
+    dom.cardView.hidden = false;
+  }
+
   dom.mine.hidden = !hasCards;
   if (hasCards) {
-    const reachCount = analyzed.filter((x) => x.a.lines === 0 && x.a.reach > 0).length;
+    const sum = summarizeCards(you.cards, called, latest);
     clear(dom.summary);
     dom.summary.appendChild(el('span', { class: 'summary-name', text: you.name }));
-    dom.summary.appendChild(document.createTextNode(` さんのカード ${you.cards.length}枚`));
-    if (nowBingo.size > 0) dom.summary.appendChild(el('span', { class: 'chip chip-bingo', text: `ビンゴ ${nowBingo.size}` }));
-    if (reachCount > 0) dom.summary.appendChild(el('span', { class: 'chip chip-reach', text: `リーチ ${reachCount}` }));
+    dom.summary.appendChild(document.createTextNode(` さんのカード ${you.cards.length}枚${most === 0 ? '(上限)' : ''}`));
+    if (sum.bingo > 0) dom.summary.appendChild(el('span', { class: 'chip chip-bingo', text: `ビンゴ ${sum.bingo}` }));
+    if (sum.reach > 0) dom.summary.appendChild(el('span', { class: 'chip chip-reach', text: `リーチ ${sum.reach}` }));
+    if (sum.near > 0) dom.summary.appendChild(el('span', { class: 'chip chip-near', text: `あと2つ ${sum.near}` }));
+
+    // いまの番号が、自分のカードの何枚に入ったか
+    if (latest === null) dom.myLast.textContent = 'まだ番号は出ていません';
+    else dom.myLast.textContent = `いまの番号 ${letterOf(latest)}-${latest}: ${sum.hits > 0 ? `${sum.hits}枚に入りました` : 'どのカードにもありません'}`;
+
+    // 出ればビンゴになる番号(待っているカードが多い順)。変わったときだけ作り直す
+    const waitsKey = sum.waits.map((w) => `${w.n}x${w.count}`).join(',') || '-';
+    if (waitsKey !== lastWaitsKey) {
+      lastWaitsKey = waitsKey;
+      clear(dom.myWaitsList);
+      if (sum.waits.length === 0) dom.myWaitsList.appendChild(el('span', { class: 'note', text: 'リーチになると、ここに番号が出ます' }));
+      for (const w of sum.waits.slice(0, WAITS_SHOWN)) {
+        dom.myWaitsList.appendChild(el('span', { class: 'wait-item' },
+          renderBall(w.n, 'small'),
+          w.count > 1 ? el('span', { class: 'wait-count', text: `×${w.count}枚` }) : null));
+      }
+      if (sum.waits.length > WAITS_SHOWN) dom.myWaitsList.appendChild(el('span', { class: 'wait-count wait-more', text: `ほか ${sum.waits.length - WAITS_SHOWN} 個` }));
+    }
+
+    // 見せ方の切り替えと絞り込み(2 枚以上のとき)
+    dom.cardTools.hidden = you.cards.length < 2;
+    dom.viewMini.setAttribute('aria-pressed', String(cardView === 'mini'));
+    dom.viewBig.setAttribute('aria-pressed', String(cardView === 'big'));
+    const counts = { all: sum.total, bingo: sum.bingo, reach: sum.reach, near: sum.near };
+    if (dom.filters.childElementCount === 0) {
+      for (const [key] of FILTERS) dom.filters.appendChild(el('button', { type: 'button', class: 'filter-btn', dataset: { filter: key } }));
+    }
+    for (const button of dom.filters.children) {
+      const key = button.dataset.filter;
+      button.textContent = `${FILTERS.find(([k]) => k === key)[1]} ${counts[key]}`;
+      button.setAttribute('aria-pressed', String(cardFilter === key));
+    }
+  } else {
+    lastWaitsKey = '';
   }
 
   // 新しくビンゴしたら祝う(開いた直後は祝わない)
@@ -402,9 +494,14 @@ function celebrate() {
 
 // ---- 操作 ----
 
+// あと何枚まで申請できるか(1人の合計の上限から、持っている分を引く)
+function countMax() {
+  return Math.max(0, Math.min(LIMITS.COUNT_MAX, LIMITS.PERSON_MAX - state.you.cards.length));
+}
+
 function clampCount(value) {
   if (!Number.isFinite(value)) return 1;
-  return Math.min(LIMITS.COUNT_MAX, Math.max(1, Math.round(value)));
+  return Math.min(Math.max(1, countMax()), Math.max(1, Math.round(value)));
 }
 
 $('count-minus').addEventListener('click', () => { dom.count.value = String(clampCount(Number(dom.count.value) - 1)); });
@@ -416,7 +513,12 @@ dom.form.addEventListener('submit', (event) => {
   const name = hasCards ? state.you.name : normalizeName(dom.name.value);
   if (!name) { toast(ERROR_TEXT.bad_name); dom.name.focus(); return; }
   const count = Number(dom.count.value);
-  if (dom.count.value.trim() === '' || !isValidCount(count)) { toast(ERROR_TEXT.bad_count); dom.count.focus(); return; }
+  const most = countMax();
+  if (dom.count.value.trim() === '' || !isValidCount(count) || count > most) {
+    toast(most < LIMITS.COUNT_MAX ? `あと${most}枚まで申請できます(1人の合計は${LIMITS.PERSON_MAX}枚まで)` : ERROR_TEXT.bad_count);
+    dom.count.focus();
+    return;
+  }
   state.sending = true;
   net.send({ t: 'request', name, count });
   render();
@@ -456,6 +558,28 @@ function start() {
     onStatus: (online) => { state.online = online; if (!online) state.sending = false; render(); },
   });
 }
+
+// ---- カードの見せ方・絞り込み・1 枚を開く ----
+
+dom.viewMini.addEventListener('click', () => { cardView = 'mini'; render(); });
+dom.viewBig.addEventListener('click', () => { cardView = 'big'; render(); });
+dom.filters.addEventListener('click', (event) => {
+  const button = event.target.closest('.filter-btn');
+  if (!button) return;
+  cardFilter = button.dataset.filter;
+  render();
+});
+dom.minis.addEventListener('click', (event) => {
+  const mini = event.target.closest('.mini');
+  if (!mini) return;
+  openNo = Number(mini.dataset.no);
+  render();
+  $('card-view-close').focus();
+});
+function closeCardView() { if (openNo !== null) { openNo = null; render(); } }
+$('card-view-close').addEventListener('click', closeCardView);
+dom.cardView.addEventListener('click', (event) => { if (event.target === dom.cardView) closeCardView(); }); // 外側を押しても閉じる
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeCardView(); });
 
 // ---- 抽選の音 ----
 

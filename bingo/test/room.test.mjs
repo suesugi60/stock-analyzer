@@ -247,7 +247,7 @@ test('名前と枚数の検証', async () => {
     c.send({ t: 'request', name, count: 1 });
     assert.equal((await c.next('error')).code, 'bad_name', String(name));
   }
-  for (const count of [0, 51, 2.5, -1, 1e9, '3', null, undefined]) {
+  for (const count of [0, 101, 2.5, -1, 1e9, '3', null, undefined]) {
     c.send({ t: 'request', name: 'たろう', count });
     assert.equal((await c.next('error')).code, 'bad_count', String(count));
   }
@@ -295,7 +295,7 @@ test('許可の枚数の検証', async () => {
   const { c } = await joinPlayer(server);
   c.send({ t: 'request', name: 'たろう', count: 2 });
   const { req } = await host.next('req_add');
-  for (const count of [0, 51, '2', undefined]) {
+  for (const count of [0, 101, '2', undefined]) {
     host.send({ t: 'approve', id: req.id, count });
     assert.equal((await host.next('error')).code, 'bad_count', String(count));
   }
@@ -318,6 +318,80 @@ test('すべて許可', async () => {
   assert.deepEqual(snap.requests, []);
   assert.deepEqual(snap.players.map((p) => [p.name, p.cards]), [['A', 1], ['B', 2], ['C', 3]]);
   for (const p of people) assert.equal((await p.c.next('you')).you.cards.length, p.count);
+});
+
+test('1人の合計は100枚まで: 一度に100枚申請できる。持っている分と合わせて100枚を超える申請は受けない', async () => {
+  const { c: host } = await fresh(server);
+  const a = await joinPlayer(server);
+  assert.equal((await grant(host, a.c, 'ひゃく', 100)).cards.length, 100);
+  // もう1枚も足せない
+  a.c.send({ t: 'request', name: 'ひゃく', count: 1 });
+  assert.equal((await a.c.next('error')).code, 'person_full');
+  await host.none('req_add');
+
+  const b = await joinPlayer(server);
+  assert.equal((await grant(host, b.c, 'ろくじゅう', 60)).cards.length, 60);
+  b.c.send({ t: 'request', name: 'ろくじゅう', count: 41 });
+  assert.equal((await b.c.next('error')).code, 'person_full');
+  await host.none('req_add');
+  // ちょうど100枚になる申請は通る
+  assert.equal((await grant(host, b.c, 'ろくじゅう', 40)).cards.length, 100);
+});
+
+test('1人の合計は100枚まで: 主催者が枚数を増やして許可しても超えられない', async () => {
+  const { c: host } = await fresh(server);
+  const a = await joinPlayer(server);
+  await grant(host, a.c, 'たろう', 60);
+  a.c.send({ t: 'request', name: 'たろう', count: 10 });
+  const { req } = await host.next('req_add');
+  await a.c.next('you');
+  host.send({ t: 'approve', id: req.id, count: 41 });
+  assert.equal((await host.next('error')).code, 'person_full');
+  await a.c.none('you'); // 配られていない
+  host.send({ t: 'approve', id: req.id, count: 40 });
+  await host.next('req_del');
+  await host.next('player');
+  assert.equal((await a.c.next('you')).you.cards.length, 100);
+});
+
+test('1人の合計の上限: 上限より多く持つことになる申請は「すべて許可」でも配らず、申請のまま残して主催者に知らせる', async () => {
+  // 上限を変える前から残っていた申請を真似る(上限 10 で申請 → 上限 5 で立ち上げ直す)
+  const s1 = await startServer({ vars: { PERSON_MAX: 10 } });
+  let dir = s1.persistTo;
+  try {
+    const { c: host } = await fresh(s1);
+    const a = await joinPlayer(s1);
+    const b = await joinPlayer(s1);
+    await grant(host, a.c, 'A', 3);
+    a.c.send({ t: 'request', name: 'A', count: 4 });
+    await host.next('req_add');
+    await a.c.next('you');
+    b.c.send({ t: 'request', name: 'B', count: 2 });
+    await host.next('req_add');
+    await b.c.next('you');
+    const tokens = { a: a.token, b: b.token };
+    closeAll();
+    await s1.stop();
+
+    const s2 = await startServer({ persistTo: dir, vars: { PERSON_MAX: 5 } });
+    try {
+      const host2 = (await joinHost(s2)).c;
+      const a2 = await joinPlayer(s2, tokens.a);
+      const b2 = await joinPlayer(s2, tokens.b);
+      host2.send({ t: 'approve_all' });
+      const snap = await host2.next('host');
+      assert.deepEqual(snap.players.map((p) => [p.name, p.cards]).sort(), [['A', 3], ['B', 2]]);
+      assert.deepEqual(snap.requests.map((r) => r.name), ['A']);
+      assert.equal((await host2.next('error')).code, 'person_full');
+      assert.equal((await b2.c.next('you')).you.cards.length, 2);
+      await a2.c.none('you');
+    } finally {
+      closeAll();
+      await s2.stop();
+    }
+  } finally {
+    await s1.stop().catch(() => {});
+  }
 });
 
 test('部屋全体のカードの上限と、申請中の上限', async () => {
